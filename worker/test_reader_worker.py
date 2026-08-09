@@ -59,8 +59,30 @@ class PlaybackBufferTests(unittest.TestCase):
         self.assertEqual(buffer.add("one two three four five six", now=1.0), "one two three four")
         self.assertEqual(buffer.text, "five six")
 
+    def test_merges_compact_fragments_without_inserting_spaces(self):
+        buffer = PlaybackBuffer()
+
+        buffer.add("Moonlight,slipped", now=1.0)
+
+        self.assertEqual(buffer.add(",across.City", now=2.0), "Moonlight,slipped,across.")
+        self.assertEqual(buffer.text, "City")
+
+    def test_recognises_japanese_sentence_punctuation(self):
+        buffer = PlaybackBuffer()
+
+        self.assertEqual(buffer.add("月が昇る。風が歌う", now=1.0), "月が昇る。")
+        self.assertEqual(buffer.text, "風が歌う")
+
 
 class TailTrackerTests(unittest.TestCase):
+    def test_accepts_a_long_tail_without_whitespace(self):
+        tracker = TailTracker("Existing conversation anchor text")
+
+        self.assertEqual(
+            tracker.update("Existing conversation anchor text Moonlight,slipped,across."),
+            "Moonlight,slipped,across.",
+        )
+
     def test_rejected_small_tail_is_not_lost_from_the_next_scan(self):
         tracker = TailTracker("Existing conversation anchor text")
 

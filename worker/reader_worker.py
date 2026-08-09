@@ -20,7 +20,9 @@ from dataclasses import dataclass
 
 PLAYBACK_FALLBACK_SECONDS = 1.0
 MAX_PLAYBACK_BUFFER_CHARS = 500
-SENTENCE_END_RE = re.compile(r"[.!?](?:[\"'\u201d\u2019)\]]*)(?=\s|$)")
+SENTENCE_END_RE = re.compile(
+    r"(?:[.!?](?:[\"'\u201d\u2019)\]]*)(?=\s|$|[A-Z\u00c0-\u024f\u3040-\u30ff\u3400-\u9fff])|[\u3002\uff01\uff1f])"
+)
 
 
 def probe() -> dict:
@@ -245,6 +247,23 @@ class PlaybackBuffer:
         """Append only words not already present at the pending tail."""
         if not self.text:
             return fragment
+        compact_script = re.search(r"[\u3040-\u30ff\u3400-\u9fff]", self.text + fragment)
+        compact_punctuation = re.search(r"[,;:\u3001\u3002\uff0c\uff01\uff1f]", self.text)
+        continues_with_punctuation = fragment[0] in ",.;:!?\u3001\u3002\uff0c\uff01\uff1f"
+        if (
+            not re.search(r"\s", self.text)
+            and not re.search(r"\s", fragment)
+            and (compact_script or compact_punctuation or continues_with_punctuation)
+        ):
+            pending_folded = self.text.casefold()
+            fragment_folded = fragment.casefold()
+            max_overlap = min(len(self.text), len(fragment))
+            for size in range(max_overlap, 0, -1):
+                if pending_folded[-size:] == fragment_folded[:size]:
+                    return self.text + fragment[size:]
+            if fragment_folded in pending_folded:
+                return self.text
+            return self.text + fragment
         pending_words = self.text.split()
         fragment_words = fragment.split()
         comparable_pending = [word.casefold() for word in pending_words]
@@ -306,7 +325,9 @@ def added_tail(previous: str, current: str, allow_tiny: bool = False) -> str:
     if allow_tiny:
         return tail if any(ch.isalnum() for ch in tail) else ""
     # Tiny tails are almost always a cursor, antialiasing, or OCR correction.
-    return tail if len(tail) >= 12 and len(tail.split()) >= 3 else ""
+    enough_words = len(tail.split()) >= 3
+    compact_text = not re.search(r"\s", tail)
+    return tail if len(tail) >= 12 and (enough_words or compact_text) else ""
 
 
 @dataclass

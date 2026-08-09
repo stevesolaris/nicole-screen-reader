@@ -22,7 +22,7 @@ Everything runs locally. The reader does not inject code into the application be
 
 The first voice response may take longer while Kokoro loads. The reader immediately snapshots the text already visible on screen for its baseline before loading OCR or the voice model, then speaks only dialogue added afterwards.
 
-New OCR text is buffered until a sentence-ending mark appears. Overlapping OCR updates are reconciled instead of repeated, and small incremental updates accumulate rather than being discarded. Text without sentence punctuation is spoken after a short pause, so it is not left waiting indefinitely.
+New OCR text is buffered until a sentence-ending mark appears. Overlapping OCR updates are reconciled instead of repeated, and small incremental updates accumulate rather than being discarded. Compact text without spaces uses character-aware matching, including Japanese sentence punctuation. Text without sentence punctuation is spoken after a short pause, so it is not left waiting indefinitely.
 
 ## Installing Tesseract on Windows
 
