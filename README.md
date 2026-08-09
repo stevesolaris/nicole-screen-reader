@@ -22,6 +22,8 @@ Everything runs locally. The reader does not inject code into the application be
 
 The first voice response may take longer while Kokoro loads. The reader establishes the text already visible on screen as its baseline and speaks only dialogue added afterwards.
 
+New OCR text is buffered until a sentence-ending mark appears. Text without sentence punctuation is spoken after a short pause, so it is not left waiting indefinitely.
+
 ## Installing Tesseract on Windows
 
 Tesseract is the OCR engine that turns screen pixels into text. It must be installed separately.

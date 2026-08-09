@@ -18,6 +18,10 @@ import unicodedata
 from dataclasses import dataclass
 
 
+PLAYBACK_FALLBACK_SECONDS = 2.5
+SENTENCE_END_RE = re.compile(r"[.!?](?:[\"'\u201d\u2019)\]]*)(?=\s|$)")
+
+
 def probe() -> dict:
     import mss
     import sounddevice as sd
@@ -200,6 +204,44 @@ class Speaker:
             self.sd.wait()
 
 
+@dataclass
+class PlaybackBuffer:
+    """Collect OCR additions until a sentence ends or input goes quiet."""
+
+    fallback_seconds: float = PLAYBACK_FALLBACK_SECONDS
+    text: str = ""
+    last_update: float | None = None
+
+    def add(self, fragment: str, now: float) -> str:
+        fragment = re.sub(r"\s+", " ", fragment).strip()
+        if not fragment:
+            return ""
+        self.text = f"{self.text} {fragment}".strip()
+        self.last_update = now
+
+        matches = list(SENTENCE_END_RE.finditer(self.text))
+        if not matches:
+            return ""
+        boundary = matches[-1].end()
+        ready = self.text[:boundary].strip()
+        self.text = self.text[boundary:].strip()
+        if not self.text:
+            self.last_update = None
+        return ready
+
+    def flush_if_stale(self, now: float) -> str:
+        if (
+            not self.text
+            or self.last_update is None
+            or now - self.last_update < self.fallback_seconds
+        ):
+            return ""
+        ready = self.text
+        self.text = ""
+        self.last_update = None
+        return ready
+
+
 def once(cfg: dict) -> str:
     lines = capture_lines(cfg)
     filtered = filter_lines(lines, cfg)
@@ -232,6 +274,7 @@ def added_tail(previous: str, current: str) -> str:
 
 def run(cfg: dict):
     speaker = Speaker(cfg)
+    playback = PlaybackBuffer()
     # Existing text is a baseline, not something to read immediately.
     previous = filter_lines(capture_lines(cfg), cfg)
     while True:
@@ -239,8 +282,10 @@ def run(cfg: dict):
         text = filter_lines(capture_lines(cfg), cfg)
         new_text = added_tail(previous, text)
         previous = text
-        if new_text:
-            speaker.say(new_text)
+        now = time.monotonic()
+        ready = playback.add(new_text, now) if new_text else playback.flush_if_stale(now)
+        if ready:
+            speaker.say(ready)
 
 
 def main():
