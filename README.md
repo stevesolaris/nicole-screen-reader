@@ -20,7 +20,7 @@ Everything runs locally. The reader does not inject code into the application be
 7. Press **Test OCR once**. Confirm that the wanted dialogue appears under **FILTERED SPEECH**.
 8. Press **Start reader**.
 
-The first voice response may take longer while Kokoro loads. The reader establishes the text already visible on screen as its baseline and speaks only dialogue added afterwards.
+The first voice response may take longer while Kokoro loads. The reader establishes the text already visible on screen as its baseline before loading the voice model, then speaks only dialogue added afterwards.
 
 New OCR text is buffered until a sentence-ending mark appears. Overlapping OCR updates are reconciled instead of repeated. Text without sentence punctuation is spoken after a short pause, so it is not left waiting indefinitely.
 

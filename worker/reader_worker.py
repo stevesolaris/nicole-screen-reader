@@ -300,10 +300,11 @@ def added_tail(previous: str, current: str) -> str:
 
 
 def run(cfg: dict):
+    # Capture the baseline before Kokoro loads. Model initialization can take
+    # several seconds, during which newly rendered dialogue must remain new.
+    previous = filter_lines(capture_lines(cfg), cfg)
     speaker = Speaker(cfg)
     playback = PlaybackBuffer()
-    # Existing text is a baseline, not something to read immediately.
-    previous = filter_lines(capture_lines(cfg), cfg)
     while True:
         time.sleep(max(0.5, int(cfg.get("intervalMs", 1500)) / 1000))
         text = filter_lines(capture_lines(cfg), cfg)
