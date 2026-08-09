@@ -1,0 +1,266 @@
+"""Local capture/OCR/filter/Kokoro worker for Nicole Screen Reader.
+
+No network service is used by this worker. Tesseract and the Kokoro model must
+be installed on the PC. The Tauri shell supplies settings as a JSON argument.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import difflib
+import io
+import json
+import os
+import re
+import sys
+import time
+import unicodedata
+from dataclasses import dataclass
+
+
+def probe() -> dict:
+    import mss
+    import sounddevice as sd
+
+    with mss.MSS() as grabber:
+        displays = [
+            {"left": m["left"], "top": m["top"], "width": m["width"], "height": m["height"]}
+            for m in grabber.monitors[1:]
+        ]
+    audio = []
+    for idx, device in enumerate(sd.query_devices()):
+        if int(device.get("max_output_channels", 0)) > 0:
+            audio.append({"id": str(idx), "name": device["name"]})
+    return {"displays": displays, "audio_devices": audio}
+
+
+def preview(display_index: int) -> dict:
+    import mss
+    from PIL import Image
+
+    with mss.MSS() as grabber:
+        monitor = grabber.monitors[1:][display_index]
+        shot = grabber.grab(monitor)
+        image = Image.frombytes("RGB", shot.size, shot.rgb)
+    original_width, original_height = image.size
+    image.thumbnail((1400, 850), Image.Resampling.LANCZOS)
+    output = io.BytesIO()
+    image.save(output, format="PNG", optimize=True)
+    return {
+        "image": base64.b64encode(output.getvalue()).decode("ascii"),
+        "preview_width": image.width,
+        "preview_height": image.height,
+        "screen_width": original_width,
+        "screen_height": original_height,
+    }
+
+
+def strip_markdown_italics(text: str) -> str:
+    # Remove italic spans entirely: they are stage directions, not dialogue.
+    text = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", " ", text)
+    text = re.sub(r"(?<!_)_([^_\n]+)_(?!_)", " ", text)
+    return text
+
+
+def quoted_text(text: str) -> str:
+    matches = re.findall(r'[\"“](.*?)[\"”]', text, flags=re.DOTALL)
+    return " ".join(part.strip() for part in matches if part.strip())
+
+
+def strip_emoji_and_icons(text: str) -> str:
+    """Remove emoji, pictographs, variation selectors, and joiners from TTS."""
+    return "".join(
+        ch for ch in text
+        if unicodedata.category(ch) not in {"So", "Sk"}
+        and ch not in {"\ufe0e", "\ufe0f", "\u200d"}
+    )
+
+
+def visual_italic_score(image) -> float:
+    """Estimate rightward glyph slant. It is deliberately conservative.
+
+    This is a fallback for screenshots where markdown markers are invisible.
+    Ordinary letters produce mixed slopes; an italic line tends to produce a
+    consistent top-right displacement across many connected ink runs.
+    """
+    import numpy as np
+
+    gray = np.asarray(image.convert("L"))
+    ink = gray < max(80, int(np.percentile(gray, 30)))
+    h, w = ink.shape
+    if h < 8 or w < 20 or ink.sum() < 30:
+        return 0.0
+    ys = np.arange(h)[:, None]
+    top = ink & (ys < h * 0.42)
+    bottom = ink & (ys > h * 0.58)
+    scores = []
+    # Small vertical strips approximate individual glyph groups without OpenCV.
+    for x0 in range(0, w, max(4, h // 3)):
+        x1 = min(w, x0 + max(8, h // 2))
+        tx = np.where(top[:, x0:x1])[1]
+        bx = np.where(bottom[:, x0:x1])[1]
+        if len(tx) >= 2 and len(bx) >= 2:
+            scores.append((float(np.mean(tx)) - float(np.mean(bx))) / h)
+    return float(np.median(scores)) if len(scores) >= 4 else 0.0
+
+
+def capture_lines(cfg: dict):
+    import mss
+    import pytesseract
+    from PIL import Image, ImageOps
+
+    with mss.MSS() as grabber:
+        monitors = grabber.monitors[1:]
+        display = monitors[int(cfg["display"])]
+        area = {
+            "left": display["left"] + int(cfg["left"]),
+            "top": display["top"] + int(cfg["top"]),
+            "width": int(cfg["width"]),
+            "height": int(cfg["height"]),
+        }
+        shot = grabber.grab(area)
+        image = Image.frombytes("RGB", shot.size, shot.rgb)
+
+    configured = (cfg.get("tesseractPath") or "").strip()
+    candidates = [
+        configured,
+        r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+        r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Tesseract-OCR", "tesseract.exe"),
+    ]
+    pytesseract.pytesseract.tesseract_cmd = next((path for path in candidates if path and os.path.isfile(path)), configured or "tesseract")
+    gray = ImageOps.autocontrast(ImageOps.grayscale(image))
+    data = pytesseract.image_to_data(gray, output_type=pytesseract.Output.DICT, config="--psm 6")
+    grouped = {}
+    for i, raw in enumerate(data["text"]):
+        word = raw.strip()
+        try:
+            confidence = float(data["conf"][i])
+        except (ValueError, TypeError):
+            confidence = -1
+        if not word or confidence < 25:
+            continue
+        key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
+        grouped.setdefault(key, []).append(i)
+
+    lines = []
+    split = image.width * int(cfg.get("splitPercent", 50)) / 100
+    mode = cfg.get("speakerMode", "all")
+    for indices in grouped.values():
+        left = min(data["left"][i] for i in indices)
+        top = min(data["top"][i] for i in indices)
+        right = max(data["left"][i] + data["width"][i] for i in indices)
+        bottom = max(data["top"][i] + data["height"][i] for i in indices)
+        center = (left + right) / 2
+        if (mode == "left" and center >= split) or (mode == "right" and center < split):
+            continue
+        text = " ".join(data["text"][i].strip() for i in indices)
+        crop = gray.crop((max(0, left - 2), max(0, top - 2), min(gray.width, right + 2), min(gray.height, bottom + 2)))
+        lines.append({"text": text, "italic_score": visual_italic_score(crop)})
+    return lines
+
+
+def filter_lines(lines: list[dict], cfg: dict) -> str:
+    excluded = cfg.get("excludedTalker", "").strip()
+    excluded_re = re.compile(excluded, re.I) if excluded else None
+    kept = []
+    for line in lines:
+        text = line["text"].strip()
+        if excluded_re and excluded_re.search(text):
+            continue
+        if cfg.get("removeItalicLines") and line["italic_score"] > 0.075:
+            continue
+        if cfg.get("removeBrackets"):
+            text = re.sub(r"\([^)]*\)|\[[^]]*\]|<[^>]*>", " ", text)
+        if cfg.get("removeMarkdownItalics"):
+            text = strip_markdown_italics(text)
+        text = strip_emoji_and_icons(text)
+        text = re.sub(r"\s+", " ", text).strip()
+        if text:
+            kept.append(text)
+    result = "\n".join(kept)
+    if cfg.get("keepQuotedOnly"):
+        result = quoted_text(result)
+    return re.sub(r"\s+", " ", result).strip()
+
+
+class Speaker:
+    def __init__(self, cfg: dict):
+        import sounddevice as sd
+        from kokoro import KPipeline
+
+        self.sd = sd
+        self.pipeline = KPipeline(lang_code=cfg.get("language", "a"))
+        self.voice = cfg.get("voice", "af_nicole")
+        self.device = int(cfg["audioDevice"]) if str(cfg.get("audioDevice", "")).strip() else None
+
+    def say(self, text: str):
+        for _gs, _ps, audio in self.pipeline(text, voice=self.voice):
+            self.sd.play(audio, 24000, device=self.device)
+            self.sd.wait()
+
+
+def once(cfg: dict) -> str:
+    lines = capture_lines(cfg)
+    filtered = filter_lines(lines, cfg)
+    diagnostic = "\n".join(f"{x['italic_score']:+.3f}  {x['text']}" for x in lines)
+    return f"FILTERED SPEECH\n{filtered or '[nothing passed the filters]'}\n\nOCR LINES (italic score, then text)\n{diagnostic}"
+
+
+def added_tail(previous: str, current: str) -> str:
+    """Return only text appended after the prior capture.
+
+    OCR can wobble by a character between scans. Matching the previous suffix
+    inside the current capture prevents that wobble from replaying the page.
+    """
+    previous = re.sub(r"\s+", " ", previous).strip()
+    current = re.sub(r"\s+", " ", current).strip()
+    if not previous or not current or previous == current:
+        return ""
+    matcher = difflib.SequenceMatcher(None, previous, current, autojunk=False)
+    candidates = [
+        block for block in matcher.get_matching_blocks()
+        if block.size >= 20 and block.a + block.size >= len(previous) - 12
+    ]
+    if not candidates:
+        return ""
+    anchor = max(candidates, key=lambda block: (block.a + block.size, block.size))
+    tail = current[anchor.b + anchor.size:].strip(" \n\t-–—")
+    # Tiny tails are almost always a cursor, antialiasing, or OCR correction.
+    return tail if len(tail) >= 12 and len(tail.split()) >= 3 else ""
+
+
+def run(cfg: dict):
+    speaker = Speaker(cfg)
+    # Existing text is a baseline, not something to read immediately.
+    previous = filter_lines(capture_lines(cfg), cfg)
+    while True:
+        time.sleep(max(0.5, int(cfg.get("intervalMs", 1500)) / 1000))
+        text = filter_lines(capture_lines(cfg), cfg)
+        new_text = added_tail(previous, text)
+        previous = text
+        if new_text:
+            speaker.say(new_text)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--probe", action="store_true")
+    parser.add_argument("--preview", type=int)
+    parser.add_argument("--once")
+    parser.add_argument("--run")
+    args = parser.parse_args()
+    if args.probe:
+        print(json.dumps(probe()))
+    elif args.preview is not None:
+        print(json.dumps(preview(args.preview)))
+    elif args.once:
+        print(once(json.loads(args.once)))
+    elif args.run:
+        run(json.loads(args.run))
+    else:
+        parser.error("choose --probe, --once JSON, or --run JSON")
+
+
+if __name__ == "__main__":
+    main()

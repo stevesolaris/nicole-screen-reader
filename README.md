@@ -1,0 +1,113 @@
+# Nicole Screen Reader
+
+Nicole Screen Reader watches a selected part of the screen, extracts visible text with Tesseract OCR, filters unwanted talkers and action text, and reads only new dialogue through Kokoro.
+
+Everything runs locally. The reader does not inject code into the application being watched.
+
+## Credits
+
+- **Lead programmer:** Miss Cody Maitland
+- **Original concept and project direction:** Steve Maitland
+
+## Quick start
+
+1. Install Tesseract using the instructions below.
+2. Open `Nicole Screen Reader.exe`.
+3. Select the display containing the conversation.
+4. Press **Draw capture area**.
+5. Move and resize the purple frame over the conversation, then press **Use this area**.
+6. Choose the speaker area and voice profile.
+7. Press **Test OCR once**. Confirm that the wanted dialogue appears under **FILTERED SPEECH**.
+8. Press **Start reader**.
+
+The first voice response may take longer while Kokoro loads. The reader establishes the text already visible on screen as its baseline and speaks only dialogue added afterwards.
+
+## Installing Tesseract on Windows
+
+Tesseract is the OCR engine that turns screen pixels into text. It must be installed separately.
+
+1. Download a current Windows installer from the [UB Mannheim Tesseract builds](https://github.com/UB-Mannheim/tesseract/wiki).
+2. Run the installer.
+3. The recommended installation folder is:
+
+   ```text
+   C:\Program Files\Tesseract-OCR
+   ```
+
+4. Keep the English language data selected during installation.
+5. Restart Nicole Screen Reader if it was open during installation.
+
+Nicole Screen Reader automatically checks these common locations:
+
+```text
+C:\Program Files\Tesseract-OCR\tesseract.exe
+C:\Program Files (x86)\Tesseract-OCR\tesseract.exe
+%LOCALAPPDATA%\Programs\Tesseract-OCR\tesseract.exe
+```
+
+## Pointing the reader to a custom Tesseract location
+
+If Tesseract was installed somewhere else:
+
+1. Find `tesseract.exe` in File Explorer.
+2. Hold **Shift**, right-click `tesseract.exe`, and choose **Copy as path**.
+3. In Nicole Screen Reader, scroll to **4. Voice and output**.
+4. Paste the full path into **Tesseract command**. Remove surrounding quotation marks if Windows included them.
+5. Press **Save settings**.
+6. Press **Test OCR once**.
+
+Example:
+
+```text
+D:\Apps\Tesseract-OCR\tesseract.exe
+```
+
+Entering only `tesseract` also works when the Tesseract installation directory has been added to the Windows `PATH` environment variable.
+
+### Check the installation manually
+
+Open PowerShell and run:
+
+```powershell
+& "C:\Program Files\Tesseract-OCR\tesseract.exe" --version
+```
+
+If the installation is working, the first line reports a Tesseract version. If Nicole reports that Tesseract cannot be found, use the full executable path in **Tesseract command** instead of relying on `PATH`.
+
+## Choosing and filtering speech
+
+- **Speaker area** can use the whole capture region or only its left/right portion.
+- **Side split (%)** controls where the left and right portions divide.
+- **Exclude talker / label** removes lines matching a particular speaker label.
+- **Remove italic spans** strips Markdown italic markers.
+- **Drop entirely italic/action text** removes visually slanted narrative lines.
+- **Drop bracketed stage directions** removes bracketed actions.
+- **Dialogue mode** speaks quoted text only and can help with layouts that clearly quote dialogue.
+- Voice profile buttons switch between the saved Kokoro voices.
+
+Use **Test OCR once** after changing the capture area or filters. Its diagnostic output shows what will be spoken and lists the detected OCR lines.
+
+## Stopping and closing
+
+Press **Stop reader** to stop scanning. Closing the main window also stops the background Python reader and exits the application.
+
+## Developer setup
+
+Requirements: Python 3.10 or newer, Node.js/npm, Rust, and the Tauri prerequisites for Windows.
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install -r worker\requirements.txt
+npm install
+npm run tauri dev
+```
+
+Build the standalone executable with:
+
+```powershell
+npm run tauri -- build --no-bundle
+```
+
+## Privacy
+
+Screen capture, OCR, filtering, and speech generation are local. Nicole Screen Reader itself contains no remote service calls. Kokoro may download its model the first time it is used if that model is not already cached.

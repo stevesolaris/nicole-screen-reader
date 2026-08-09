@@ -1,0 +1,18 @@
+[package]
+name = "nicole-screen-reader"
+version = "1.0.0"
+description = "Screen region OCR filter and Kokoro voice bridge. Lead programmer: Miss Cody Maitland. Original concept: Steve Maitland."
+authors = ["Miss Cody Maitland", "Steve Maitland"]
+edition = "2021"
+
+[lib]
+name = "nicole_screen_reader_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -1,0 +1,25 @@
+# JavaScript dependencies and generated frontend
+node_modules/
+dist/
+
+# Rust build output and generated schemas
+src-tauri/target*/
+src-tauri/gen/
+
+# Python environment and caches
+.venv/
+__pycache__/
+*.py[cod]
+
+# Local release artifacts and downloaded installers
+release/
+vendor/
+*.exe
+*.msi
+
+# Local settings, logs, and editor files
+*.log
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
