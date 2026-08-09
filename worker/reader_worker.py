@@ -18,7 +18,8 @@ import unicodedata
 from dataclasses import dataclass
 
 
-PLAYBACK_FALLBACK_SECONDS = 2.5
+PLAYBACK_FALLBACK_SECONDS = 1.0
+MAX_PLAYBACK_BUFFER_CHARS = 500
 SENTENCE_END_RE = re.compile(r"[.!?](?:[\"'\u201d\u2019)\]]*)(?=\s|$)")
 
 
@@ -209,6 +210,7 @@ class PlaybackBuffer:
     """Collect OCR additions until a sentence ends or input goes quiet."""
 
     fallback_seconds: float = PLAYBACK_FALLBACK_SECONDS
+    max_chars: int = MAX_PLAYBACK_BUFFER_CHARS
     text: str = ""
     last_update: float | None = None
 
@@ -216,18 +218,43 @@ class PlaybackBuffer:
         fragment = re.sub(r"\s+", " ", fragment).strip()
         if not fragment:
             return ""
-        self.text = f"{self.text} {fragment}".strip()
+        merged = self._merge_fragment(fragment)
+        if merged == self.text:
+            return ""
+        self.text = merged
         self.last_update = now
 
         matches = list(SENTENCE_END_RE.finditer(self.text))
-        if not matches:
+        if not matches and len(self.text) <= self.max_chars:
             return ""
-        boundary = matches[-1].end()
+        boundary = matches[-1].end() if matches else self._safe_limit()
         ready = self.text[:boundary].strip()
         self.text = self.text[boundary:].strip()
         if not self.text:
             self.last_update = None
         return ready
+
+    def _merge_fragment(self, fragment: str) -> str:
+        """Append only words not already present at the pending tail."""
+        if not self.text:
+            return fragment
+        pending_words = self.text.split()
+        fragment_words = fragment.split()
+        comparable_pending = [word.casefold() for word in pending_words]
+        comparable_fragment = [word.casefold() for word in fragment_words]
+        max_overlap = min(len(pending_words), len(fragment_words))
+        for size in range(max_overlap, 0, -1):
+            if comparable_pending[-size:] == comparable_fragment[:size]:
+                return " ".join(pending_words + fragment_words[size:])
+        # A repeated OCR fragment can be wholly contained in the pending text.
+        folded_text = f" {self.text.casefold()} "
+        if f" {fragment.casefold()} " in folded_text:
+            return self.text
+        return f"{self.text} {fragment}"
+
+    def _safe_limit(self) -> int:
+        boundary = self.text.rfind(" ", 0, self.max_chars + 1)
+        return boundary if boundary > 0 else self.max_chars
 
     def flush_if_stale(self, now: float) -> str:
         if (
