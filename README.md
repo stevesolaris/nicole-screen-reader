@@ -113,3 +113,18 @@ npm run tauri -- build --no-bundle
 ## Privacy
 
 Screen capture, OCR, filtering, and speech generation are local. Nicole Screen Reader itself contains no remote service calls. Kokoro may download its model the first time it is used if that model is not already cached.
+
+## Licence and independence
+
+Nicole Screen Reader is independent software and is not affiliated with or
+endorsed by Kokoro, Tesseract, Tauri, or their maintainers.
+
+Nicole's source code is available under the [MIT License](LICENSE), which
+permits use, modification, redistribution, and commercial use subject to its
+copyright-notice requirement. The software is provided **as is**, without
+warranty. Third-party libraries, tools, and model files remain subject to their
+own licences; see [Third-party notices](THIRD-PARTY-NOTICES.md).
+
+This repository distributes Nicole's source and build instructions. Users who
+create or redistribute bundled installers are responsible for reviewing the
+licences of the exact third-party components they include.
