@@ -1,6 +1,6 @@
 [package]
 name = "nicole-screen-reader"
-version = "1.0.0"
+version = "1.1.0-beta.1"
 description = "Screen region OCR filter and Kokoro voice bridge. Lead programmer: Miss Cody Maitland. Original concept: Steve Maitland."
 authors = ["Miss Cody Maitland", "Steve Maitland"]
 edition = "2021"

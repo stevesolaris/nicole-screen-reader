@@ -1,4 +1,6 @@
 import unittest
+import json
+from pathlib import Path
 
 from reader_worker import PlaybackBuffer, TailTracker
 
@@ -75,6 +77,22 @@ class PlaybackBufferTests(unittest.TestCase):
 
 
 class TailTrackerTests(unittest.TestCase):
+    def test_recorded_game_layout_sequences(self):
+        fixture_path = Path(__file__).parent / "fixtures" / "game_layout_sequences.json"
+        fixtures = json.loads(fixture_path.read_text(encoding="utf-8"))
+        for fixture in fixtures:
+            with self.subTest(layout=fixture["name"]):
+                tracker = TailTracker(fixture["baseline"])
+                playback = PlaybackBuffer()
+                actual_tails = []
+                actual_spoken = []
+                for index, capture in enumerate(fixture["captures"]):
+                    tail = tracker.update(capture, allow_tiny=bool(playback.text))
+                    actual_tails.append(tail)
+                    actual_spoken.append(playback.add(tail, now=float(index)) if tail else "")
+                self.assertEqual(actual_tails, fixture["expected_tails"])
+                self.assertEqual(actual_spoken, fixture["expected_spoken"])
+
     def test_accepts_a_long_tail_without_whitespace(self):
         tracker = TailTracker("Existing conversation anchor text")
 

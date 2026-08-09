@@ -1,5 +1,8 @@
 # Nicole Screen Reader
 
+> **Beta:** Nicole is tested primarily with English, incrementally rendered
+> dialogue. Screen OCR varies by game, font, animation, background, and layout.
+
 Nicole Screen Reader watches a selected part of the screen, extracts visible text with Tesseract OCR, filters unwanted talkers and action text, and reads only new dialogue through Kokoro.
 
 Everything runs locally. The reader does not inject code into the application being watched.
@@ -89,6 +92,19 @@ If the installation is working, the first line reports a Tesseract version. If N
 
 Use **Test OCR once** after changing the capture area or filters. Its diagnostic output shows what will be spoken and lists the detected OCR lines.
 
+## Compatibility and limitations
+
+Nicole reads visible pixels rather than integrating with a particular game.
+This makes it broadly useful, but not universal. High-contrast, stable dialogue
+inside a fixed panel works best. Text that is clipped, covered, animated during
+capture, or already scrolled away cannot be recovered. Speaker filtering works
+only when a useful visual rule exists, such as a side, label, italic style,
+brackets, or quotation marks.
+
+The current language baseline is English. Compact text and Japanese sentence
+punctuation are tracked correctly, but full Japanese reading also requires
+Japanese Tesseract language data and a compatible TTS pipeline.
+
 ## Stopping and closing
 
 Press **Stop reader** to stop scanning. Closing the main window also stops the background Python reader and exits the application.
@@ -103,6 +119,9 @@ python -m venv .venv
 npm install
 npm run tauri dev
 ```
+
+Architecture, diagnostic events, extension points, and the reasons behind the
+buffering safeguards are documented in [Developer field notes](FIELD_NOTES.md).
 
 Build the standalone executable with:
 

@@ -16,6 +16,8 @@ import sys
 import time
 import unicodedata
 from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
 
 
 PLAYBACK_FALLBACK_SECONDS = 1.0
@@ -23,6 +25,33 @@ MAX_PLAYBACK_BUFFER_CHARS = 500
 SENTENCE_END_RE = re.compile(
     r"(?:[.!?](?:[\"'\u201d\u2019)\]]*)(?=\s|$|[A-Z\u00c0-\u024f\u3040-\u30ff\u3400-\u9fff])|[\u3002\uff01\uff1f])"
 )
+
+
+def flow_log_path() -> Path:
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home())
+    return base / "Nicole Screen Reader" / "reader-flow.log"
+
+
+def log_flow(event: str, **fields):
+    """Write bounded local flow diagnostics without recording captured text."""
+    path = flow_log_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size >= 1_000_000:
+            backup = path.with_suffix(".log.1")
+            if backup.exists():
+                backup.unlink()
+            path.replace(backup)
+        record = {
+            "timestamp": datetime.now().astimezone().isoformat(timespec="milliseconds"),
+            "event": event,
+            **fields,
+        }
+        with path.open("a", encoding="utf-8") as output:
+            output.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError:
+        # Diagnostics must never interrupt reading.
+        pass
 
 
 def probe() -> dict:
@@ -38,7 +67,7 @@ def probe() -> dict:
     for idx, device in enumerate(sd.query_devices()):
         if int(device.get("max_output_channels", 0)) > 0:
             audio.append({"id": str(idx), "name": device["name"]})
-    return {"displays": displays, "audio_devices": audio}
+    return {"displays": displays, "audio_devices": audio, "flow_log": str(flow_log_path())}
 
 
 def preview(display_index: int) -> dict:
@@ -299,7 +328,12 @@ def once(cfg: dict) -> str:
     lines = capture_lines(cfg)
     filtered = filter_lines(lines, cfg)
     diagnostic = "\n".join(f"{x['italic_score']:+.3f}  {x['text']}" for x in lines)
-    return f"FILTERED SPEECH\n{filtered or '[nothing passed the filters]'}\n\nOCR LINES (italic score, then text)\n{diagnostic}"
+    return (
+        "CAPTURE LIMIT: Nicole can only process text visible inside the selected area. "
+        "Clipped, scrolled-away, or off-screen text cannot be recovered.\n\n"
+        f"FILTERED SPEECH\n{filtered or '[nothing passed the filters]'}"
+        f"\n\nOCR LINES (italic score, then text)\n{diagnostic}"
+    )
 
 
 def added_tail(previous: str, current: str, allow_tiny: bool = False) -> str:
@@ -362,17 +396,42 @@ def run(cfg: dict):
     # Freeze the baseline pixels before loading either OCR or Kokoro. Their
     # first imports can take several seconds, during which dialogue may render.
     baseline_capture = capture_region(cfg)
-    tracker = TailTracker(filter_lines(capture_lines(cfg, baseline_capture), cfg))
+    baseline_lines = capture_lines(cfg, baseline_capture)
+    baseline_text = filter_lines(baseline_lines, cfg)
+    tracker = TailTracker(baseline_text)
+    log_flow(
+        "baseline_captured",
+        captured_lines=len(baseline_lines),
+        filtered_chars=len(baseline_text),
+        buffered_chars=0,
+        spoken_chars=0,
+    )
     speaker = Speaker(cfg)
     playback = PlaybackBuffer()
+    print("NICOLE_READY", flush=True)
+    log_flow("reader_ready", voice=cfg.get("voice", "af_nicole"))
+    scan_number = 0
     while True:
         time.sleep(max(0.5, int(cfg.get("intervalMs", 1500)) / 1000))
-        text = filter_lines(capture_lines(cfg), cfg)
+        scan_number += 1
+        lines = capture_lines(cfg)
+        text = filter_lines(lines, cfg)
         new_text = tracker.update(text, allow_tiny=bool(playback.text))
         now = time.monotonic()
         ready = playback.add(new_text, now) if new_text else playback.flush_if_stale(now)
+        log_flow(
+            "scan",
+            scan=scan_number,
+            captured_lines=len(lines),
+            filtered_chars=len(text),
+            new_chars=len(new_text),
+            buffered_chars=len(playback.text),
+            spoken_chars=len(ready),
+            unmatched_scans=tracker.unmatched_scans,
+        )
         if ready:
             speaker.say(ready)
+            log_flow("playback_complete", scan=scan_number, spoken_chars=len(ready))
 
 
 def main():

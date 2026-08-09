@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::{
+    io::{BufRead, BufReader},
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::Mutex,
@@ -109,12 +110,35 @@ fn start_reader(
         .arg(json)
         .env("PYTHONUTF8", "1")
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null());
     #[cfg(windows)]
     command.creation_flags(0x08000000);
-    let child = command.spawn()
+    let mut child = command.spawn()
         .map_err(|e| e.to_string())?;
+    let stdout = child.stdout.take().ok_or("Worker readiness pipe was unavailable")?;
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    let ready = loop {
+        line.clear();
+        let read = match reader.read_line(&mut line) {
+            Ok(read) => read,
+            Err(error) => {
+                let _ = child.kill();
+                return Err(error.to_string());
+            }
+        };
+        if read == 0 {
+            break false;
+        }
+        if line.trim() == "NICOLE_READY" {
+            break true;
+        }
+    };
+    if !ready {
+        let _ = child.kill();
+        return Err("Reader stopped before its baseline and voice were ready".into());
+    }
     *guard = Some(child);
     Ok(())
 }

@@ -34,6 +34,7 @@ let running = false;
 
 document.querySelector("#app").innerHTML = `
   <header><div><p class="eyebrow">LOCAL SCREEN → OCR → KOKORO</p><h1>Nicole Screen Reader</h1></div><span id="status" class="status idle">Stopped</span></header>
+  <p class="beta-banner">BETA · General-purpose screen OCR varies by game, font, animation, and layout.</p>
   <section class="card">
     <h2>1. Screen and capture area</h2>
     <div class="grid four">
@@ -46,7 +47,7 @@ document.querySelector("#app").innerHTML = `
       <button id="fullDisplay" class="secondary">Use full display</button>
       <button id="testCapture" class="secondary">Test OCR once</button>
     </div>
-    <p class="hint">Coordinates are relative to the chosen display, so this works with different resolutions and multi-monitor layouts.</p>
+    <p class="hint warning">Only pixels inside the purple capture area can be read. Clipped, scrolled-away, covered, or off-screen text cannot be recovered.</p>
   </section>
   <section class="card">
     <h2>2. Keep the right voice</h2>
@@ -79,6 +80,7 @@ document.querySelector("#app").innerHTML = `
   </section>
   <section class="card output-card">
     <div class="actions"><button id="toggle" class="primary">Start reader</button><button id="save" class="secondary">Save settings</button></div>
+    <p id="runtimeInfo" class="hint">Diagnostics log: checking local runtime…</p>
     <pre id="output">Ready.</pre>
   </section>
 `;
@@ -111,6 +113,16 @@ function setStatus(on) {
   status.textContent = on ? "Listening" : "Stopped";
   status.className = `status ${on ? "live" : "idle"}`;
   document.getElementById("toggle").textContent = on ? "Stop reader" : "Start reader";
+  document.getElementById("toggle").disabled = false;
+}
+function setStarting() {
+  running = false;
+  const status = document.getElementById("status");
+  status.textContent = "Preparing baseline…";
+  status.className = "status busy";
+  const toggle = document.getElementById("toggle");
+  toggle.textContent = "Starting…";
+  toggle.disabled = true;
 }
 
 function renderProfiles() {
@@ -136,7 +148,7 @@ async function chooseProfile(index) {
   document.getElementById("language").value = profiles[index].language;
   renderProfiles();
   log(`${profiles[index].name} selected (${profiles[index].voice}).`);
-  if (wasRunning) { settings = getForm(); await invoke("start_reader", { settings }); setStatus(true); log(`${profiles[index].name} is now speaking.`); }
+  if (wasRunning) { settings = getForm(); setStarting(); await invoke("start_reader", { settings }); setStatus(true); log(`${profiles[index].name} is ready and listening.`); }
 }
 
 async function probe() {
@@ -146,6 +158,7 @@ async function probe() {
     displays.innerHTML = data.displays.map((d, i) => `<option value="${i}">${i + 1}: ${d.width}×${d.height} at ${d.left},${d.top}</option>`).join("");
     const audio = document.getElementById("audioDevice");
     audio.innerHTML = `<option value="">Default speakers</option>` + data.audio_devices.map(d => `<option value="${d.id}">${d.name}</option>`).join("");
+    document.getElementById("runtimeInfo").textContent = `Diagnostics log: ${data.flow_log}`;
     putForm(); applyActiveProfile();
   } catch (error) { log(`Worker probe failed:\n${error}`); putForm(); }
 }
@@ -172,7 +185,7 @@ document.getElementById("testCapture").addEventListener("click", async () => {
 document.getElementById("toggle").addEventListener("click", async () => {
   try {
     if (running) { await invoke("stop_reader"); setStatus(false); log("Reader stopped."); }
-    else { settings = getForm(); await invoke("start_reader", { settings }); setStatus(true); log("Reader started. Nicole will speak only new filtered text."); }
+    else { settings = getForm(); setStarting(); log("Capturing the baseline and loading the selected voice…"); await invoke("start_reader", { settings }); setStatus(true); log("Baseline ready. Nicole is listening for new filtered text."); }
   } catch (error) { setStatus(false); log(`Could not change reader state:\n${error}`); }
 });
 
