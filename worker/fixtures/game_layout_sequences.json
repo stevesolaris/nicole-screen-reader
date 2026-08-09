@@ -26,5 +26,15 @@
     ],
     "expected_tails": ["New,dialogue,arrives."],
     "expected_spoken": ["New,dialogue,arrives."]
+  },
+  {
+    "name": "auto-scroll replaces panel before response grows",
+    "baseline": "Earlier conversation that has scrolled completely away.",
+    "captures": [
+      "User: Give me the first test.",
+      "User: Give me the first test. Assistant: Morning arrived quietly."
+    ],
+    "expected_tails": ["", "Assistant: Morning arrived quietly."],
+    "expected_spoken": ["", "Assistant: Morning arrived quietly."]
   }
 ]

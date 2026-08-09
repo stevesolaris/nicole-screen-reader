@@ -342,26 +342,33 @@ def added_tail(previous: str, current: str, allow_tiny: bool = False) -> str:
     OCR can wobble by a character between scans. Matching the previous suffix
     inside the current capture prevents that wobble from replaying the page.
     """
+    tail, _matched = added_tail_details(previous, current, allow_tiny)
+    return tail
+
+
+def added_tail_details(previous: str, current: str, allow_tiny: bool = False) -> tuple[str, bool]:
+    """Return an accepted tail and whether the old capture still anchored."""
     previous = re.sub(r"\s+", " ", previous).strip()
     current = re.sub(r"\s+", " ", current).strip()
     if not previous or not current or previous == current:
-        return ""
+        return "", previous == current
     matcher = difflib.SequenceMatcher(None, previous, current, autojunk=False)
     candidates = [
         block for block in matcher.get_matching_blocks()
         if block.size >= 20 and block.a + block.size >= len(previous) - 12
     ]
     if not candidates:
-        return ""
+        return "", False
     anchor = max(candidates, key=lambda block: (block.a + block.size, block.size))
     tail = current[anchor.b + anchor.size:].strip(" \n\t-–—")
     tail = tail.lstrip("#| ")
     if allow_tiny:
-        return tail if any(ch.isalnum() for ch in tail) else ""
+        return (tail if any(ch.isalnum() for ch in tail) else ""), True
     # Tiny tails are almost always a cursor, antialiasing, or OCR correction.
     enough_words = len(tail.split()) >= 3
     compact_text = not re.search(r"\s", tail)
-    return tail if len(tail) >= 12 and (enough_words or compact_text) else ""
+    accepted = tail if len(tail) >= 12 and (enough_words or compact_text) else ""
+    return accepted, True
 
 
 @dataclass
@@ -369,7 +376,7 @@ class TailTracker:
     """Advance the OCR baseline only after a new tail is accepted."""
 
     previous: str
-    rebaseline_after: int = 4
+    rebaseline_after: int = 1
     unmatched_scans: int = 0
 
     def update(self, current: str, allow_tiny: bool = False) -> str:
@@ -379,11 +386,15 @@ class TailTracker:
             self.unmatched_scans = 0
             return ""
 
-        tail = added_tail(self.previous, current, allow_tiny=allow_tiny)
+        tail, matched = added_tail_details(self.previous, current, allow_tiny=allow_tiny)
         if tail:
             self.previous = current
             self.unmatched_scans = 0
             return tail
+
+        if matched:
+            self.unmatched_scans = 0
+            return ""
 
         self.unmatched_scans += 1
         if self.unmatched_scans >= self.rebaseline_after:

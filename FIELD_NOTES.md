@@ -32,8 +32,9 @@ caused the opening of a new message to be absorbed into the baseline.
 `TailTracker` compares each filtered capture with the last accepted capture.
 Small rejected additions do not advance the baseline, allowing incremental
 rendering to accumulate into a reliable tail. Once a sentence is pending, tiny
-continuations are accepted. Repeated unmatched page changes eventually replace
-the baseline so a scrolled or redesigned page does not leave the reader stuck.
+continuations are accepted. A capture with no usable overlap is treated as an
+immediate full-panel replacement: it becomes the new baseline so dialogue added
+on the next scan is not swallowed by an auto-scroll confirmation delay.
 
 The thresholds are deliberately conservative because OCR can change a cursor,
 antialiasing edge, or single character between scans.
@@ -74,7 +75,8 @@ one backup.
   text are tracked, but full Japanese use still requires Japanese Tesseract
   data and a compatible voice pipeline.
 - Very rapid replacement of an entire dialogue panel can be rebaselined as a
-  page change instead of spoken.
+  page change. Text already present in the first replacement capture is treated
+  as baseline; additions from the next scan onward are tracked.
 
 ## Extension points
 
