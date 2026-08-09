@@ -36,5 +36,14 @@
     ],
     "expected_tails": ["", "Assistant: Morning arrived quietly."],
     "expected_spoken": ["", "Assistant: Morning arrived quietly."]
+  },
+  {
+    "name": "auto-scroll moves shared prompt from middle to top",
+    "baseline": "Earlier conversation. User: Okay, test two. Hidden time and older footer.",
+    "captures": [
+      "User: Okay, test two. Assistant: Test two begins now. Nicole watched the panel move."
+    ],
+    "expected_tails": ["Assistant: Test two begins now. Nicole watched the panel move."],
+    "expected_spoken": ["Assistant: Test two begins now. Nicole watched the panel move."]
   }
 ]

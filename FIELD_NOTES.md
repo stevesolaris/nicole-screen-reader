@@ -36,6 +36,11 @@ continuations are accepted. A capture with no usable overlap is treated as an
 immediate full-panel replacement: it becomes the new baseline so dialogue added
 on the next scan is not swallowed by an auto-scroll confirmation delay.
 
+Before treating a panel as wholly unrelated, the tracker also searches for a
+substantial shared fragment anywhere in the old and new captures. This recovers
+new dialogue when auto-scroll moves a prompt from the middle of the old viewport
+to the top of the replacement viewport.
+
 The thresholds are deliberately conservative because OCR can change a cursor,
 antialiasing edge, or single character between scans.
 

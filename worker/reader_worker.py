@@ -353,13 +353,25 @@ def added_tail_details(previous: str, current: str, allow_tiny: bool = False) ->
     if not previous or not current or previous == current:
         return "", previous == current
     matcher = difflib.SequenceMatcher(None, previous, current, autojunk=False)
+    matching_blocks = matcher.get_matching_blocks()
     candidates = [
-        block for block in matcher.get_matching_blocks()
+        block for block in matching_blocks
         if block.size >= 20 and block.a + block.size >= len(previous) - 12
     ]
     if not candidates:
-        return "", False
-    anchor = max(candidates, key=lambda block: (block.a + block.size, block.size))
+        # Auto-scroll can move a surviving prompt or dialogue line from the
+        # middle of the old viewport to the top of the replacement viewport.
+        # A substantial shared fragment still gives us a safe place to recover
+        # everything rendered after it.
+        candidates = [
+            block for block in matching_blocks
+            if block.size >= 12 and block.b + block.size < len(current)
+        ]
+        if not candidates:
+            return "", False
+        anchor = max(candidates, key=lambda block: (block.size, block.b + block.size))
+    else:
+        anchor = max(candidates, key=lambda block: (block.a + block.size, block.size))
     tail = current[anchor.b + anchor.size:].strip(" \n\t-–—")
     tail = tail.lstrip("#| ")
     if allow_tiny:
