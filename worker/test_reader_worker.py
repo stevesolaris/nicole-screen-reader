@@ -1,6 +1,6 @@
 import unittest
 
-from reader_worker import PlaybackBuffer
+from reader_worker import PlaybackBuffer, TailTracker
 
 
 class PlaybackBufferTests(unittest.TestCase):
@@ -58,6 +58,43 @@ class PlaybackBufferTests(unittest.TestCase):
 
         self.assertEqual(buffer.add("one two three four five six", now=1.0), "one two three four")
         self.assertEqual(buffer.text, "five six")
+
+
+class TailTrackerTests(unittest.TestCase):
+    def test_rejected_small_tail_is_not_lost_from_the_next_scan(self):
+        tracker = TailTracker("Existing conversation anchor text")
+
+        self.assertEqual(tracker.update("Existing conversation anchor text When first"), "")
+        self.assertEqual(
+            tracker.update("Existing conversation anchor text When first the moon appeared"),
+            "When first the moon appeared",
+        )
+
+    def test_accepts_tiny_continuations_while_a_sentence_is_pending(self):
+        tracker = TailTracker("Existing conversation anchor text")
+        self.assertEqual(
+            tracker.update("Existing conversation anchor text A sentence begins"),
+            "A sentence begins",
+        )
+        self.assertEqual(
+            tracker.update("Existing conversation anchor text A sentence begins softly", allow_tiny=True),
+            "softly",
+        )
+
+    def test_strips_a_leading_hash_artifact(self):
+        tracker = TailTracker("Existing conversation anchor text")
+
+        self.assertEqual(
+            tracker.update("Existing conversation anchor text # New words arrive"),
+            "New words arrive",
+        )
+
+    def test_rebaselines_after_repeated_unmatched_page_changes(self):
+        tracker = TailTracker("Old page contents that no longer exist", rebaseline_after=2)
+
+        self.assertEqual(tracker.update("Completely different page"), "")
+        self.assertEqual(tracker.update("Completely different page remains"), "")
+        self.assertEqual(tracker.previous, "Completely different page remains")
 
 
 if __name__ == "__main__":

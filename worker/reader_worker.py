@@ -283,7 +283,7 @@ def once(cfg: dict) -> str:
     return f"FILTERED SPEECH\n{filtered or '[nothing passed the filters]'}\n\nOCR LINES (italic score, then text)\n{diagnostic}"
 
 
-def added_tail(previous: str, current: str) -> str:
+def added_tail(previous: str, current: str, allow_tiny: bool = False) -> str:
     """Return only text appended after the prior capture.
 
     OCR can wobble by a character between scans. Matching the previous suffix
@@ -302,22 +302,52 @@ def added_tail(previous: str, current: str) -> str:
         return ""
     anchor = max(candidates, key=lambda block: (block.a + block.size, block.size))
     tail = current[anchor.b + anchor.size:].strip(" \n\t-–—")
+    tail = tail.lstrip("#| ")
+    if allow_tiny:
+        return tail if any(ch.isalnum() for ch in tail) else ""
     # Tiny tails are almost always a cursor, antialiasing, or OCR correction.
     return tail if len(tail) >= 12 and len(tail.split()) >= 3 else ""
+
+
+@dataclass
+class TailTracker:
+    """Advance the OCR baseline only after a new tail is accepted."""
+
+    previous: str
+    rebaseline_after: int = 4
+    unmatched_scans: int = 0
+
+    def update(self, current: str, allow_tiny: bool = False) -> str:
+        normalized_current = re.sub(r"\s+", " ", current).strip()
+        normalized_previous = re.sub(r"\s+", " ", self.previous).strip()
+        if normalized_current == normalized_previous:
+            self.unmatched_scans = 0
+            return ""
+
+        tail = added_tail(self.previous, current, allow_tiny=allow_tiny)
+        if tail:
+            self.previous = current
+            self.unmatched_scans = 0
+            return tail
+
+        self.unmatched_scans += 1
+        if self.unmatched_scans >= self.rebaseline_after:
+            self.previous = current
+            self.unmatched_scans = 0
+        return ""
 
 
 def run(cfg: dict):
     # Freeze the baseline pixels before loading either OCR or Kokoro. Their
     # first imports can take several seconds, during which dialogue may render.
     baseline_capture = capture_region(cfg)
-    previous = filter_lines(capture_lines(cfg, baseline_capture), cfg)
+    tracker = TailTracker(filter_lines(capture_lines(cfg, baseline_capture), cfg))
     speaker = Speaker(cfg)
     playback = PlaybackBuffer()
     while True:
         time.sleep(max(0.5, int(cfg.get("intervalMs", 1500)) / 1000))
         text = filter_lines(capture_lines(cfg), cfg)
-        new_text = added_tail(previous, text)
-        previous = text
+        new_text = tracker.update(text, allow_tiny=bool(playback.text))
         now = time.monotonic()
         ready = playback.add(new_text, now) if new_text else playback.flush_if_stale(now)
         if ready:
