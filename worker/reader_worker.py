@@ -109,10 +109,9 @@ def visual_italic_score(image) -> float:
     return float(np.median(scores)) if len(scores) >= 4 else 0.0
 
 
-def capture_lines(cfg: dict):
+def capture_region(cfg: dict) -> tuple[tuple[int, int], bytes]:
+    """Grab screen pixels before importing the heavier OCR stack."""
     import mss
-    import pytesseract
-    from PIL import Image, ImageOps
 
     with mss.MSS() as grabber:
         monitors = grabber.monitors[1:]
@@ -124,7 +123,15 @@ def capture_lines(cfg: dict):
             "height": int(cfg["height"]),
         }
         shot = grabber.grab(area)
-        image = Image.frombytes("RGB", shot.size, shot.rgb)
+        return (shot.width, shot.height), shot.rgb
+
+
+def capture_lines(cfg: dict, capture: tuple[tuple[int, int], bytes] | None = None):
+    import pytesseract
+    from PIL import Image, ImageOps
+
+    size, rgb = capture if capture is not None else capture_region(cfg)
+    image = Image.frombytes("RGB", size, rgb)
 
     configured = (cfg.get("tesseractPath") or "").strip()
     candidates = [
@@ -300,9 +307,10 @@ def added_tail(previous: str, current: str) -> str:
 
 
 def run(cfg: dict):
-    # Capture the baseline before Kokoro loads. Model initialization can take
-    # several seconds, during which newly rendered dialogue must remain new.
-    previous = filter_lines(capture_lines(cfg), cfg)
+    # Freeze the baseline pixels before loading either OCR or Kokoro. Their
+    # first imports can take several seconds, during which dialogue may render.
+    baseline_capture = capture_region(cfg)
+    previous = filter_lines(capture_lines(cfg, baseline_capture), cfg)
     speaker = Speaker(cfg)
     playback = PlaybackBuffer()
     while True:
