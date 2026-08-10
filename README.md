@@ -1,5 +1,7 @@
 # Nicole Screen Reader
 
+[![Join the Nicole community on Discord](https://img.shields.io/badge/Discord-Join%20the%20Nicole%20community-5865F2?logo=discord&logoColor=white)](https://discord.gg/9TtZVB5eTb)
+
 > **Beta:** Nicole is tested primarily with English, incrementally rendered
 > dialogue. Screen OCR varies by game, font, animation, background, and layout.
 
