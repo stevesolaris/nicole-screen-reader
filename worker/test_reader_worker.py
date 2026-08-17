@@ -2,7 +2,29 @@ import unittest
 import json
 from pathlib import Path
 
-from reader_worker import HiddenReadMarker, ResponseBuffer, TailTracker
+from reader_worker import HiddenReadMarker, ResponseBuffer, TailTracker, speakable_emoji
+
+
+class SpeakableEmojiTests(unittest.TestCase):
+    def test_replaces_emoji_with_a_natural_spoken_name(self):
+        self.assertEqual(
+            speakable_emoji("That worked 😂"),
+            "That worked  face with tears of joy ",
+        )
+
+    def test_treats_a_joined_emoji_as_one_phrase(self):
+        self.assertEqual(
+            speakable_emoji("Codey 👩‍💻"),
+            "Codey  woman technologist ",
+        )
+
+    def test_removes_skin_tone_and_presentation_fragments(self):
+        spoken = speakable_emoji("Nice 👍🏻!")
+
+        self.assertNotIn("variation selector", spoken)
+        self.assertNotIn("skin tone", spoken)
+        self.assertNotIn("serial", spoken)
+        self.assertEqual(spoken, "Nice  thumbs up !")
 
 
 class ResponseBufferTests(unittest.TestCase):
@@ -45,6 +67,28 @@ class ResponseBufferTests(unittest.TestCase):
         self.assertEqual(
             buffer.release_if_settled(now=4.0),
             "The message is still rendering now.",
+        )
+
+    def test_merges_an_overlap_with_minor_ocr_wobble(self):
+        buffer = ResponseBuffer(settle_seconds=1.0)
+
+        buffer.add("I will keep the pressure steady and controlled", now=1.0)
+        buffer.add("the presure steady and controlled You can tell me when", now=2.0)
+
+        self.assertEqual(
+            buffer.release_if_settled(now=3.0),
+            "I will keep the pressure steady and controlled You can tell me when",
+        )
+
+    def test_does_not_merge_merely_similar_phrases(self):
+        buffer = ResponseBuffer(settle_seconds=1.0)
+
+        buffer.add("I want to inspect the hardware", now=1.0)
+        buffer.add("I need to inspect the software next", now=2.0)
+
+        self.assertEqual(
+            buffer.release_if_settled(now=3.0),
+            "I want to inspect the hardware I need to inspect the software next",
         )
 
     def test_repeated_fragment_does_not_restart_settle_timer(self):

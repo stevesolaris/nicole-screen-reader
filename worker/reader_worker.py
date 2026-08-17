@@ -101,12 +101,35 @@ def quoted_text(text: str) -> str:
     return " ".join(part.strip() for part in matches if part.strip())
 
 
-def strip_emoji_and_icons(text: str) -> str:
-    """Remove emoji, pictographs, variation selectors, and joiners from TTS."""
+def speakable_emoji(text: str) -> str:
+    """Replace emoji with short spoken names and remove invisible fragments."""
+    try:
+        import emoji
+
+        def spoken_name(_chars, data):
+            name = data.get("en", ":emoji:").strip(":").replace("_", " ")
+            name = re.sub(r" (?:light|medium(?: light| dark)?|dark) skin tone$", "", name)
+            return f" {name} "
+
+        text = emoji.replace_emoji(
+            text,
+            replace=spoken_name,
+        )
+    except ImportError:
+        # Keep the worker usable before dependencies are installed. This
+        # fallback names simple emoji; the emoji package handles joined and
+        # multi-codepoint sequences as one natural phrase.
+        text = "".join(
+            f" {unicodedata.name(ch).lower().replace('_', ' ')} "
+            if unicodedata.category(ch) == "So"
+            else ch
+            for ch in text
+        )
+
     return "".join(
         ch for ch in text
-        if unicodedata.category(ch) not in {"So", "Sk"}
-        and ch not in {"\ufe0e", "\ufe0f", "\u200d"}
+        if ch not in {"\ufe0e", "\ufe0f", "\u200d"}
+        and unicodedata.category(ch) != "Sk"
     )
 
 
@@ -215,7 +238,7 @@ def filter_lines(lines: list[dict], cfg: dict) -> str:
             text = re.sub(r"\([^)]*\)|\[[^]]*\]|<[^>]*>", " ", text)
         if cfg.get("removeMarkdownItalics"):
             text = strip_markdown_italics(text)
-        text = strip_emoji_and_icons(text)
+        text = speakable_emoji(text)
         text = re.sub(r"\s+", " ", text).strip()
         if text:
             kept.append(text)
@@ -288,6 +311,17 @@ class ResponseBuffer:
         max_overlap = min(len(pending_words), len(fragment_words))
         for size in range(max_overlap, 0, -1):
             if comparable_pending[-size:] == comparable_fragment[:size]:
+                return " ".join(pending_words + fragment_words[size:])
+        # Tesseract can wobble by a character while the same rendered words
+        # settle. A conservative fuzzy seam prevents that near-identical
+        # overlap from being appended and spoken twice.
+        for size in range(max_overlap, 2, -1):
+            pending_seam = " ".join(comparable_pending[-size:])
+            fragment_seam = " ".join(comparable_fragment[:size])
+            similarity = difflib.SequenceMatcher(
+                None, pending_seam, fragment_seam, autojunk=False
+            ).ratio()
+            if similarity >= 0.88:
                 return " ".join(pending_words + fragment_words[size:])
         # A repeated OCR fragment can be wholly contained in the pending text.
         folded_text = f" {self.text.casefold()} "
