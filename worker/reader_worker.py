@@ -178,7 +178,76 @@ def capture_region(cfg: dict) -> tuple[tuple[int, int], bytes]:
         return (shot.width, shot.height), shot.rgb
 
 
+def _capture_bounds(cfg: dict) -> tuple[int, int, int, int]:
+    """Return the selected capture rectangle in Windows desktop coordinates."""
+    import mss
+
+    with mss.MSS() as grabber:
+        display = grabber.monitors[int(cfg.get("display", 0)) + 1]
+    left = display["left"] + int(cfg["left"])
+    top = display["top"] + int(cfg["top"])
+    return left, top, left + int(cfg["width"]), top + int(cfg["height"])
+
+
+def capture_accessible_lines(cfg: dict) -> list[dict]:
+    """Read exact text exposed by Windows UI Automation inside the OCR box.
+
+    Chromium and other accessible applications expose text runs even when their
+    glyphs are stylised or momentarily clipped.  Returning the same line shape
+    as Tesseract lets the existing filtering, buffering and read ledger remain
+    unchanged.  Any failure or empty result deliberately falls back to OCR.
+    """
+    if sys.platform != "win32":
+        return []
+    try:
+        import uiautomation as auto
+
+        left, top, right, bottom = _capture_bounds(cfg)
+        center_x, center_y = (left + right) // 2, (top + bottom) // 2
+        control = auto.ControlFromPoint(center_x, center_y)
+        if not control:
+            return []
+
+        # Restrict traversal to the window beneath the selected region rather
+        # than walking every accessibility object on the desktop.
+        root = control
+        while root:
+            parent = root.GetParentControl()
+            if not parent or root.ControlTypeName == "WindowControl":
+                break
+            root = parent
+
+        found = []
+        seen = set()
+        accepted_types = {"TextControl", "DocumentControl"}
+        for item, _depth in auto.WalkControl(root, includeTop=True, maxDepth=24):
+            if item.ControlTypeName not in accepted_types:
+                continue
+            name = re.sub(r"\s+", " ", (item.Name or "")).strip()
+            if not name or name in seen:
+                continue
+            rect = item.BoundingRectangle
+            if rect.right <= left or rect.left >= right or rect.bottom <= top or rect.top >= bottom:
+                continue
+            # Ignore broad document containers when their child text controls
+            # provide the useful runs; this prevents whole-page duplication.
+            if item.ControlTypeName == "DocumentControl" and item.GetFirstChildControl():
+                continue
+            seen.add(name)
+            found.append((max(top, rect.top), max(left, rect.left), name))
+
+        found.sort(key=lambda value: (value[0], value[1]))
+        return [{"text": name, "italic_score": 0.0} for _y, _x, name in found]
+    except Exception as exc:
+        log_flow("uia_fallback", error=type(exc).__name__)
+        return []
+
+
 def capture_lines(cfg: dict, capture: tuple[tuple[int, int], bytes] | None = None):
+    if capture is None and cfg.get("textSource", "auto") != "ocr":
+        accessible = capture_accessible_lines(cfg)
+        if sum(len(line["text"]) for line in accessible) >= 12:
+            return accessible
     import pytesseract
     from PIL import Image, ImageOps
 

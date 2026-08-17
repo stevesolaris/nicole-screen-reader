@@ -19,6 +19,7 @@ const defaults = {
   language: "a",
   audioDevice: "",
   tesseractPath: "tesseract",
+  textSource: "auto",
 };
 
 let settings = { ...defaults, ...JSON.parse(localStorage.getItem("nicole-settings") || "{}") };
@@ -33,7 +34,7 @@ let activeProfile = Number(localStorage.getItem("nicole-active-profile") || 0);
 let running = false;
 
 document.querySelector("#app").innerHTML = `
-  <header><div><p class="eyebrow">LOCAL SCREEN → OCR → KOKORO</p><h1>Nicole Screen Reader</h1></div><span id="status" class="status idle">Stopped</span></header>
+  <header><div><p class="eyebrow">LOCAL SCREEN → TEXT/OCR → KOKORO</p><h1>Nicole Screen Reader</h1></div><span id="status" class="status idle">Stopped</span></header>
   <p class="beta-banner">BETA · General-purpose screen OCR varies by game, font, animation, and layout.</p>
   <section class="card">
     <h2>1. Screen and capture area</h2>
@@ -76,6 +77,7 @@ document.querySelector("#app").innerHTML = `
       <label>Scan interval (ms)<input id="intervalMs" type="number" min="500" step="100"></label>
       <label>Audio output<select id="audioDevice"><option value="">Default speakers</option></select></label>
       <label>Tesseract command<input id="tesseractPath"></label>
+      <label>Text capture<select id="textSource"><option value="auto">Automatic (Windows text, then OCR)</option><option value="ocr">OCR only</option></select></label>
     </div>
   </section>
   <section class="card output-card">
