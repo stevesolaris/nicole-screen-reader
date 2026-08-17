@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import base64
 import difflib
+import hashlib
 import io
 import json
 import os
@@ -20,11 +21,8 @@ from datetime import datetime
 from pathlib import Path
 
 
-PLAYBACK_FALLBACK_SECONDS = 1.0
-MAX_PLAYBACK_BUFFER_CHARS = 500
-SENTENCE_END_RE = re.compile(
-    r"(?:[.!?](?:[\"'\u201d\u2019)\]]*)(?=\s|$|[A-Z\u00c0-\u024f\u3040-\u30ff\u3400-\u9fff])|[\u3002\uff01\uff1f])"
-)
+RESPONSE_SETTLE_SECONDS = 3.0
+READ_MARKER_LIMIT = 256
 
 
 def flow_log_path() -> Path:
@@ -244,11 +242,10 @@ class Speaker:
 
 
 @dataclass
-class PlaybackBuffer:
-    """Collect OCR additions until a sentence ends or input goes quiet."""
+class ResponseBuffer:
+    """Collect a complete OCR response before releasing any of it to TTS."""
 
-    fallback_seconds: float = PLAYBACK_FALLBACK_SECONDS
-    max_chars: int = MAX_PLAYBACK_BUFFER_CHARS
+    settle_seconds: float = RESPONSE_SETTLE_SECONDS
     text: str = ""
     last_update: float | None = None
 
@@ -261,16 +258,7 @@ class PlaybackBuffer:
             return ""
         self.text = merged
         self.last_update = now
-
-        matches = list(SENTENCE_END_RE.finditer(self.text))
-        if not matches and len(self.text) <= self.max_chars:
-            return ""
-        boundary = matches[-1].end() if matches else self._safe_limit()
-        ready = self.text[:boundary].strip()
-        self.text = self.text[boundary:].strip()
-        if not self.text:
-            self.last_update = None
-        return ready
+        return ""
 
     def _merge_fragment(self, fragment: str) -> str:
         """Append only words not already present at the pending tail."""
@@ -307,21 +295,48 @@ class PlaybackBuffer:
             return self.text
         return f"{self.text} {fragment}"
 
-    def _safe_limit(self) -> int:
-        boundary = self.text.rfind(" ", 0, self.max_chars + 1)
-        return boundary if boundary > 0 else self.max_chars
-
-    def flush_if_stale(self, now: float) -> str:
+    def release_if_settled(self, now: float) -> str:
         if (
             not self.text
             or self.last_update is None
-            or now - self.last_update < self.fallback_seconds
+            or now - self.last_update < self.settle_seconds
         ):
             return ""
         ready = self.text
         self.text = ""
         self.last_update = None
         return ready
+
+
+@dataclass
+class HiddenReadMarker:
+    """Remember spoken OCR occurrences without retaining their captured text."""
+
+    max_entries: int = READ_MARKER_LIMIT
+    fingerprints: list[str] | None = None
+
+    def __post_init__(self):
+        if self.fingerprints is None:
+            self.fingerprints = []
+
+    @staticmethod
+    def _fingerprint(text: str, source_snapshot: str) -> str:
+        normalized_text = re.sub(r"\s+", " ", text).strip().casefold()
+        normalized_source = re.sub(r"\s+", " ", source_snapshot).strip().casefold()
+        payload = f"{normalized_source}\0{normalized_text}".encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()
+
+    def is_read(self, text: str, source_snapshot: str) -> bool:
+        if not text.strip():
+            return True
+        return self._fingerprint(text, source_snapshot) in self.fingerprints
+
+    def mark_read(self, text: str, source_snapshot: str):
+        fingerprint = self._fingerprint(text, source_snapshot)
+        if fingerprint in self.fingerprints:
+            return
+        self.fingerprints.append(fingerprint)
+        del self.fingerprints[:-self.max_entries]
 
 
 def once(cfg: dict) -> str:
@@ -430,7 +445,10 @@ def run(cfg: dict):
         spoken_chars=0,
     )
     speaker = Speaker(cfg)
-    playback = PlaybackBuffer()
+    playback = ResponseBuffer(
+        settle_seconds=max(1.0, float(cfg.get("responseSettleSeconds", RESPONSE_SETTLE_SECONDS)))
+    )
+    read_marker = HiddenReadMarker()
     print("NICOLE_READY", flush=True)
     log_flow("reader_ready", voice=cfg.get("voice", "af_nicole"))
     scan_number = 0
@@ -441,7 +459,7 @@ def run(cfg: dict):
         text = filter_lines(lines, cfg)
         new_text = tracker.update(text, allow_tiny=bool(playback.text))
         now = time.monotonic()
-        ready = playback.add(new_text, now) if new_text else playback.flush_if_stale(now)
+        ready = playback.add(new_text, now) if new_text else playback.release_if_settled(now)
         log_flow(
             "scan",
             scan=scan_number,
@@ -453,7 +471,11 @@ def run(cfg: dict):
             unmatched_scans=tracker.unmatched_scans,
         )
         if ready:
+            if read_marker.is_read(ready, text):
+                log_flow("already_read_skipped", scan=scan_number, skipped_chars=len(ready))
+                continue
             speaker.say(ready)
+            read_marker.mark_read(ready, text)
             log_flow("playback_complete", scan=scan_number, spoken_chars=len(ready))
 
 
