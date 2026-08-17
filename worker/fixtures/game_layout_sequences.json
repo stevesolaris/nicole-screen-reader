@@ -1,0 +1,49 @@
+[
+  {
+    "name": "incremental bottom dialogue",
+    "baseline": "Guide: The old road remains quiet.",
+    "captures": [
+      "Guide: The old road remains quiet. Hero: We should",
+      "Guide: The old road remains quiet. Hero: We should leave before sunrise."
+    ],
+    "expected_tails": ["Hero: We should", "leave before sunrise."],
+    "expected_spoken": ["", "Hero: We should leave before sunrise."]
+  },
+  {
+    "name": "scrolling dialogue retains previous suffix",
+    "baseline": "Guard: Keep moving. Merchant: Fresh supplies available.",
+    "captures": [
+      "Merchant: Fresh supplies available. Captain: Open the eastern gate."
+    ],
+    "expected_tails": ["Captain: Open the eastern gate."],
+    "expected_spoken": ["Captain: Open the eastern gate."]
+  },
+  {
+    "name": "compact visual novel text",
+    "baseline": "SYSTEM:Previous,line,remains.",
+    "captures": [
+      "SYSTEM:Previous,line,remains.New,dialogue,arrives."
+    ],
+    "expected_tails": ["New,dialogue,arrives."],
+    "expected_spoken": ["New,dialogue,arrives."]
+  },
+  {
+    "name": "auto-scroll replaces panel before response grows",
+    "baseline": "Earlier conversation that has scrolled completely away.",
+    "captures": [
+      "User: Give me the first test.",
+      "User: Give me the first test. Assistant: Morning arrived quietly."
+    ],
+    "expected_tails": ["", "Assistant: Morning arrived quietly."],
+    "expected_spoken": ["", "Assistant: Morning arrived quietly."]
+  },
+  {
+    "name": "auto-scroll moves shared prompt from middle to top",
+    "baseline": "Earlier conversation. User: Okay, test two. Hidden time and older footer.",
+    "captures": [
+      "User: Okay, test two. Assistant: Test two begins now. Nicole watched the panel move."
+    ],
+    "expected_tails": ["Assistant: Test two begins now. Nicole watched the panel move."],
+    "expected_spoken": ["Assistant: Test two begins now. Nicole watched the panel move."]
+  }
+]

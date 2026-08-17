@@ -4,3 +4,5 @@ pytesseract>=0.3.13
 numpy>=1.26,<3
 sounddevice>=0.5
 kokoro>=0.9
+emoji>=2.14,<3
+uiautomation>=2.0.29; platform_system == "Windows"
