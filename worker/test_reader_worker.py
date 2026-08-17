@@ -141,14 +141,14 @@ class HiddenReadMarkerTests(unittest.TestCase):
             marker.is_read("  HELLO  there, Steve. ", "Codey:  hello there, Steve.")
         )
 
-    def test_same_words_in_a_new_screen_occurrence_are_unread(self):
+    def test_same_words_cannot_reenter_after_a_screen_state_change(self):
         marker = HiddenReadMarker()
         response = "Yes, that worked."
         marker.mark_read(response, f"First prompt. Codey: {response}")
 
         marker.observe("The reply has now left the capture area.")
 
-        self.assertFalse(
+        self.assertTrue(
             marker.is_read(response, f"Different prompt. Codey: {response}")
         )
 
@@ -161,13 +161,27 @@ class HiddenReadMarkerTests(unittest.TestCase):
             marker.is_read(response, f"Status: complete. Codey: {response}")
         )
 
-    def test_spoken_text_is_released_after_it_leaves_the_screen(self):
+    def test_spoken_text_remains_consumed_after_it_leaves_the_screen(self):
         marker = HiddenReadMarker()
         response = "An identical reply may be spoken in a later conversation."
         marker.mark_read(response, f"First turn. Codey: {response}")
         marker.observe("A different page with no previous reply.")
 
-        self.assertFalse(marker.is_read(response, f"Later turn. Codey: {response}"))
+        self.assertTrue(marker.is_read(response, f"Later turn. Codey: {response}"))
+
+    def test_minor_ocr_wobble_cannot_reenter_consumed_text(self):
+        marker = HiddenReadMarker()
+        marker.mark_read(
+            "The scanner reads this complete response only once.",
+            "Initial screen",
+        )
+
+        self.assertTrue(
+            marker.is_read(
+                "The scanner reads this complete reponse only once.",
+                "Changed screen",
+            )
+        )
 
     def test_read_history_is_bounded(self):
         marker = HiddenReadMarker(max_entries=2)

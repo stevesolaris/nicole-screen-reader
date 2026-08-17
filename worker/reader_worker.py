@@ -344,17 +344,17 @@ class ResponseBuffer:
 
 @dataclass
 class HiddenReadMarker:
-    """Quarantine spoken text until that visible occurrence leaves the screen."""
+    """Keep spoken responses out of the buffer for the lifetime of this run."""
 
     max_entries: int = READ_MARKER_LIMIT
     fingerprints: list[str] | None = None
-    visible_texts: list[str] | None = None
+    spoken_texts: list[str] | None = None
 
     def __post_init__(self):
         if self.fingerprints is None:
             self.fingerprints = []
-        if self.visible_texts is None:
-            self.visible_texts = []
+        if self.spoken_texts is None:
+            self.spoken_texts = []
 
     @staticmethod
     def _normalize(value: str) -> str:
@@ -367,27 +367,35 @@ class HiddenReadMarker:
         payload = f"{normalized_source}\0{normalized_text}".encode("utf-8")
         return hashlib.sha256(payload).hexdigest()
 
-    def observe(self, source_snapshot: str):
-        """Forget a quarantine only after its spoken text is no longer visible."""
-        normalized_source = self._normalize(source_snapshot)
-        self.visible_texts = [
-            text for text in self.visible_texts if text and text in normalized_source
-        ]
+    @staticmethod
+    def _same_response(first: str, second: str) -> bool:
+        if first == second:
+            return True
+        shorter, longer = sorted((first, second), key=len)
+        if len(shorter) >= 20 and shorter in longer:
+            return len(shorter) / max(1, len(longer)) >= 0.72
+        if min(len(first), len(second)) < 24:
+            return False
+        return difflib.SequenceMatcher(None, first, second, autojunk=False).ratio() >= 0.88
+
+    def observe(self, _source_snapshot: str):
+        """Compatibility hook; consumed responses intentionally persist per run."""
 
     def is_read(self, text: str, source_snapshot: str) -> bool:
         if not text.strip():
             return True
-        self.observe(source_snapshot)
         normalized_text = self._normalize(text)
-        if normalized_text in self.visible_texts:
+        if any(self._same_response(normalized_text, old) for old in self.spoken_texts):
             return True
         return self._fingerprint(text, source_snapshot) in self.fingerprints
 
     def mark_read(self, text: str, source_snapshot: str):
         normalized_text = self._normalize(text)
-        if normalized_text and normalized_text not in self.visible_texts:
-            self.visible_texts.append(normalized_text)
-            del self.visible_texts[:-self.max_entries]
+        if normalized_text and not any(
+            self._same_response(normalized_text, old) for old in self.spoken_texts
+        ):
+            self.spoken_texts.append(normalized_text)
+            del self.spoken_texts[:-self.max_entries]
         fingerprint = self._fingerprint(text, source_snapshot)
         if fingerprint in self.fingerprints:
             return
