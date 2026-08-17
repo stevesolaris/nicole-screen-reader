@@ -146,9 +146,28 @@ class HiddenReadMarkerTests(unittest.TestCase):
         response = "Yes, that worked."
         marker.mark_read(response, f"First prompt. Codey: {response}")
 
+        marker.observe("The reply has now left the capture area.")
+
         self.assertFalse(
             marker.is_read(response, f"Different prompt. Codey: {response}")
         )
+
+    def test_spoken_text_stays_read_when_other_screen_text_changes(self):
+        marker = HiddenReadMarker()
+        response = "Nicole must speak this response once."
+        marker.mark_read(response, f"Status: generating. Codey: {response}")
+
+        self.assertTrue(
+            marker.is_read(response, f"Status: complete. Codey: {response}")
+        )
+
+    def test_spoken_text_is_released_after_it_leaves_the_screen(self):
+        marker = HiddenReadMarker()
+        response = "An identical reply may be spoken in a later conversation."
+        marker.mark_read(response, f"First turn. Codey: {response}")
+        marker.observe("A different page with no previous reply.")
+
+        self.assertFalse(marker.is_read(response, f"Later turn. Codey: {response}"))
 
     def test_read_history_is_bounded(self):
         marker = HiddenReadMarker(max_entries=2)

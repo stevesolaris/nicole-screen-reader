@@ -344,28 +344,50 @@ class ResponseBuffer:
 
 @dataclass
 class HiddenReadMarker:
-    """Remember spoken OCR occurrences without retaining their captured text."""
+    """Quarantine spoken text until that visible occurrence leaves the screen."""
 
     max_entries: int = READ_MARKER_LIMIT
     fingerprints: list[str] | None = None
+    visible_texts: list[str] | None = None
 
     def __post_init__(self):
         if self.fingerprints is None:
             self.fingerprints = []
+        if self.visible_texts is None:
+            self.visible_texts = []
+
+    @staticmethod
+    def _normalize(value: str) -> str:
+        return re.sub(r"\s+", " ", value).strip().casefold()
 
     @staticmethod
     def _fingerprint(text: str, source_snapshot: str) -> str:
-        normalized_text = re.sub(r"\s+", " ", text).strip().casefold()
-        normalized_source = re.sub(r"\s+", " ", source_snapshot).strip().casefold()
+        normalized_text = HiddenReadMarker._normalize(text)
+        normalized_source = HiddenReadMarker._normalize(source_snapshot)
         payload = f"{normalized_source}\0{normalized_text}".encode("utf-8")
         return hashlib.sha256(payload).hexdigest()
+
+    def observe(self, source_snapshot: str):
+        """Forget a quarantine only after its spoken text is no longer visible."""
+        normalized_source = self._normalize(source_snapshot)
+        self.visible_texts = [
+            text for text in self.visible_texts if text and text in normalized_source
+        ]
 
     def is_read(self, text: str, source_snapshot: str) -> bool:
         if not text.strip():
             return True
+        self.observe(source_snapshot)
+        normalized_text = self._normalize(text)
+        if normalized_text in self.visible_texts:
+            return True
         return self._fingerprint(text, source_snapshot) in self.fingerprints
 
     def mark_read(self, text: str, source_snapshot: str):
+        normalized_text = self._normalize(text)
+        if normalized_text and normalized_text not in self.visible_texts:
+            self.visible_texts.append(normalized_text)
+            del self.visible_texts[:-self.max_entries]
         fingerprint = self._fingerprint(text, source_snapshot)
         if fingerprint in self.fingerprints:
             return
@@ -491,6 +513,7 @@ def run(cfg: dict):
         scan_number += 1
         lines = capture_lines(cfg)
         text = filter_lines(lines, cfg)
+        read_marker.observe(text)
         new_text = tracker.update(text, allow_tiny=bool(playback.text))
         now = time.monotonic()
         ready = playback.add(new_text, now) if new_text else playback.release_if_settled(now)
