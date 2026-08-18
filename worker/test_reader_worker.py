@@ -110,6 +110,7 @@ class ToolLineTests(unittest.TestCase):
 
     def test_rejects_codex_command_status_rows(self):
         self.assertTrue(looks_like_tool_line("Ran rg -n tracker worker"))
+        self.assertTrue(looks_like_tool_line("Ran git status --short; git diff --stat"))
         self.assertTrue(looks_like_tool_line("Running & '..\\.venv\\Scripts\\python.exe' -m unittest"))
         self.assertTrue(looks_like_tool_line("Edited files, ran a command"))
 

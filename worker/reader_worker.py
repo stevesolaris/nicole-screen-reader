@@ -246,7 +246,7 @@ def looks_like_tool_line(text: str) -> bool:
         r"^(?:Get|Set|Start|Stop|Write|Where|Select|Test|New|Remove|Copy|Move|Invoke)-[A-Za-z]+\b",
         r"^git\s+(?:-c\s+\S+\s+)?(?:status|diff|log|show|branch|commit|push|pull)\b",
         r"^(?:npm(?:\.cmd)?|cargo|python|py)\s+(?:run|test|build|-m)\b",
-        r"^Ran\s+(?:rg|&|Get-|npm|cargo|python|py)\b",
+        r"^Ran\s+(?:rg|git|&|Get-|npm|cargo|python|py)\b",
         r"^Running\s+(?:rg|&|Get-|npm|cargo|python|py|\.\\|[A-Za-z]:\\)",
         r"^Edited files, ran a command\.?$",
         r"^Edited\s+\d+\s+files?\.?$",
