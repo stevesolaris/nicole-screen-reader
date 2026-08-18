@@ -19,6 +19,7 @@ const defaults = {
   language: "a",
   audioDevice: "",
   tesseractPath: "tesseract",
+  textSource: "native",
 };
 
 let settings = { ...defaults, ...JSON.parse(localStorage.getItem("nicole-settings") || "{}") };
@@ -33,7 +34,7 @@ let activeProfile = Number(localStorage.getItem("nicole-active-profile") || 0);
 let running = false;
 
 document.querySelector("#app").innerHTML = `
-  <header><div><p class="eyebrow">LOCAL SCREEN → OCR → KOKORO</p><h1>Nicole Screen Reader</h1></div><span id="status" class="status idle">Stopped</span></header>
+  <header><div><p class="eyebrow">LOCAL TEXT → KOKORO</p><h1>Nicole Screen Reader</h1></div><span id="status" class="status idle">Stopped</span></header>
   <section class="card">
     <h2>1. Screen and capture area</h2>
     <div class="grid four">
@@ -44,7 +45,7 @@ document.querySelector("#app").innerHTML = `
       <label>Height<input id="height" type="number" min="1"></label>
       <button id="selectArea" class="primary">Draw capture area</button>
       <button id="fullDisplay" class="secondary">Use full display</button>
-      <button id="testCapture" class="secondary">Test OCR once</button>
+      <button id="testCapture" class="secondary">Test capture once</button>
     </div>
     <p class="hint">Coordinates are relative to the chosen display, so this works with different resolutions and multi-monitor layouts.</p>
   </section>
@@ -70,12 +71,14 @@ document.querySelector("#app").innerHTML = `
   <section class="card">
     <h2>4. Voice and output</h2>
     <div class="grid three">
+      <label>Text capture<select id="textSource"><option value="native">Native text — precise and emoji-aware</option><option value="ocr">Screen OCR — games and visual text</option></select></label>
       <label>Voice<input id="voice" value="af_nicole"></label>
       <label>Language code<input id="language" value="a"></label>
       <label>Scan interval (ms)<input id="intervalMs" type="number" min="500" step="100"></label>
       <label>Audio output<select id="audioDevice"><option value="">Default speakers</option></select></label>
       <label>Tesseract command<input id="tesseractPath"></label>
     </div>
+    <p class="hint"><strong>Native text</strong> reads accessible browsers and desktop apps exactly. <strong>Screen OCR</strong> reads pixels for games and inaccessible visual text. Nicole never changes mode automatically.</p>
   </section>
   <section class="card output-card">
     <div class="actions"><button id="toggle" class="primary">Start reader</button><button id="save" class="secondary">Save settings</button></div>
@@ -136,7 +139,7 @@ async function chooseProfile(index) {
   document.getElementById("language").value = profiles[index].language;
   renderProfiles();
   log(`${profiles[index].name} selected (${profiles[index].voice}).`);
-  if (wasRunning) { settings = getForm(); await invoke("start_reader", { settings }); setStatus(true); log(`${profiles[index].name} is now speaking.`); }
+  if (wasRunning) { settings = getForm(); const startup = await invoke("start_reader", { settings }); setStatus(true); log(`${profiles[index].name} is now speaking. ${startup}`); }
 }
 
 async function probe() {
@@ -172,8 +175,23 @@ document.getElementById("testCapture").addEventListener("click", async () => {
 document.getElementById("toggle").addEventListener("click", async () => {
   try {
     if (running) { await invoke("stop_reader"); setStatus(false); log("Reader stopped."); }
-    else { settings = getForm(); await invoke("start_reader", { settings }); setStatus(true); log("Reader started. Nicole will speak only new filtered text."); }
+    else { settings = getForm(); const startup = await invoke("start_reader", { settings }); setStatus(true); log(`Reader started. ${startup}`); }
   } catch (error) { setStatus(false); log(`Could not change reader state:\n${error}`); }
+});
+
+document.getElementById("textSource").addEventListener("change", async () => {
+  const wasRunning = running;
+  try {
+    if (wasRunning) { await invoke("stop_reader"); setStatus(false); }
+    settings = getForm();
+    localStorage.setItem("nicole-settings", JSON.stringify(settings));
+    if (wasRunning) {
+      const startup = await invoke("start_reader", { settings });
+      setStatus(true);
+      log(startup);
+    }
+    log(`${settings.textSource === "native" ? "Native text" : "Screen OCR"} mode selected.${wasRunning ? " Reader restarted with a clean baseline." : ""}`);
+  } catch (error) { setStatus(false); log(`Could not change capture mode:\n${error}`); }
 });
 
 function openResizableSelector(preview) {

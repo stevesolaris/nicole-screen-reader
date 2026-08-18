@@ -1,11 +1,12 @@
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::{
+    io::{BufRead, BufReader},
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::Mutex,
 };
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 use tauri::Manager;
 
 struct WorkerState(Mutex<Option<Child>>);
@@ -30,6 +31,7 @@ struct ReaderSettings {
     language: String,
     audio_device: String,
     tesseract_path: String,
+    text_source: String,
 }
 
 fn worker_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -58,7 +60,8 @@ fn run_worker(app: &tauri::AppHandle, args: &[&str]) -> Result<String, String> {
     command.arg(path).args(args).env("PYTHONUTF8", "1");
     #[cfg(windows)]
     command.creation_flags(0x08000000);
-    let output = command.output()
+    let output = command
+        .output()
         .map_err(|e| format!("Python worker could not start: {e}"))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -95,7 +98,7 @@ fn start_reader(
     app: tauri::AppHandle,
     state: tauri::State<WorkerState>,
     settings: ReaderSettings,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     if guard.is_some() {
         return Err("Reader is already running".into());
@@ -107,16 +110,43 @@ fn start_reader(
         .arg(path)
         .arg("--run")
         .arg(json)
+        .arg("--parent-pid")
+        .arg(std::process::id().to_string())
         .env("PYTHONUTF8", "1")
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null());
     #[cfg(windows)]
     command.creation_flags(0x08000000);
-    let child = command.spawn()
-        .map_err(|e| e.to_string())?;
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or("Worker readiness pipe was unavailable")?;
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    let mut startup_state = "Nicole is listening.".to_string();
+    let ready = loop {
+        line.clear();
+        let read = reader
+            .read_line(&mut line)
+            .map_err(|error| error.to_string())?;
+        if read == 0 {
+            break false;
+        }
+        if line.trim() == "NICOLE_READY" {
+            break true;
+        }
+        if line.trim() == "NICOLE_NATIVE_EMPTY" {
+            startup_state = "Native mode is listening, but no accessible text is currently exposed inside the capture area.".to_string();
+        }
+    };
+    if !ready {
+        let _ = child.kill();
+        return Err("Reader stopped before its baseline and voice were ready".into());
+    }
     *guard = Some(child);
-    Ok(())
+    Ok(startup_state)
 }
 
 #[tauri::command]

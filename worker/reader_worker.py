@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import ctypes
 import difflib
 import io
 import json
@@ -16,6 +17,7 @@ import sys
 import time
 import unicodedata
 from dataclasses import dataclass
+from threading import Thread
 
 
 def probe() -> dict:
@@ -67,12 +69,28 @@ def quoted_text(text: str) -> str:
     return " ".join(part.strip() for part in matches if part.strip())
 
 
-def strip_emoji_and_icons(text: str) -> str:
-    """Remove emoji, pictographs, variation selectors, and joiners from TTS."""
+def speakable_emoji(text: str) -> str:
+    """Replace native Unicode emoji with concise spoken names."""
+    try:
+        import emoji
+
+        def spoken_name(_chars, data):
+            name = data.get("en", ":emoji:").strip(":").replace("_", " ")
+            name = re.sub(r" (?:light|medium(?: light| dark)?|dark) skin tone$", "", name)
+            return f" {name} "
+
+        text = emoji.replace_emoji(text, replace=spoken_name)
+    except ImportError:
+        text = "".join(
+            f" {unicodedata.name(ch).lower().replace('_', ' ')} "
+            if unicodedata.category(ch) == "So"
+            else ch
+            for ch in text
+        )
     return "".join(
         ch for ch in text
-        if unicodedata.category(ch) not in {"So", "Sk"}
-        and ch not in {"\ufe0e", "\ufe0f", "\u200d"}
+        if ch not in {"\ufe0e", "\ufe0f", "\u200d"}
+        and unicodedata.category(ch) != "Sk"
     )
 
 
@@ -104,7 +122,58 @@ def visual_italic_score(image) -> float:
     return float(np.median(scores)) if len(scores) >= 4 else 0.0
 
 
-def capture_lines(cfg: dict):
+def _capture_bounds(cfg: dict) -> tuple[int, int, int, int]:
+    import mss
+
+    with mss.MSS() as grabber:
+        display = grabber.monitors[int(cfg.get("display", 0)) + 1]
+    left = display["left"] + int(cfg["left"])
+    top = display["top"] + int(cfg["top"])
+    return left, top, left + int(cfg["width"]), top + int(cfg["height"])
+
+
+def capture_native_lines(cfg: dict) -> list[dict]:
+    """Capture only text explicitly exposed by Windows UI Automation."""
+    if sys.platform != "win32":
+        return []
+    try:
+        import uiautomation as auto
+
+        left, top, right, bottom = _capture_bounds(cfg)
+        control = auto.ControlFromPoint((left + right) // 2, (top + bottom) // 2)
+        if not control:
+            return []
+        root = control
+        while root:
+            parent = root.GetParentControl()
+            if not parent or root.ControlTypeName == "WindowControl":
+                break
+            root = parent
+        found = []
+        seen = set()
+        for item, _depth in auto.WalkControl(root, includeTop=True, maxDepth=24):
+            if item.ControlTypeName not in {"TextControl", "DocumentControl"}:
+                continue
+            name = re.sub(r"\s+", " ", (item.Name or "")).strip()
+            if not name or name in seen:
+                continue
+            rect = item.BoundingRectangle
+            if rect.right <= left or rect.left >= right or rect.bottom <= top or rect.top >= bottom:
+                continue
+            if item.ControlTypeName == "DocumentControl" and item.GetFirstChildControl():
+                continue
+            seen.add(name)
+            found.append((max(top, rect.top), max(left, rect.left), name, item.ControlTypeName))
+        found.sort(key=lambda value: (value[0], value[1]))
+        return [
+            {"text": name, "italic_score": 0.0, "source": "native", "control_type": kind}
+            for _y, _x, name, kind in found
+        ]
+    except Exception:
+        return []
+
+
+def capture_ocr_lines(cfg: dict):
     import mss
     import pytesseract
     from PIL import Image, ImageOps
@@ -156,8 +225,43 @@ def capture_lines(cfg: dict):
             continue
         text = " ".join(data["text"][i].strip() for i in indices)
         crop = gray.crop((max(0, left - 2), max(0, top - 2), min(gray.width, right + 2), min(gray.height, bottom + 2)))
-        lines.append({"text": text, "italic_score": visual_italic_score(crop)})
+        lines.append({"text": text, "italic_score": visual_italic_score(crop), "source": "ocr"})
     return lines
+
+
+def capture_lines(cfg: dict):
+    source = cfg.get("textSource", "native")
+    if source == "native":
+        return capture_native_lines(cfg)
+    if source == "ocr":
+        return capture_ocr_lines(cfg)
+    raise ValueError(f"Unsupported text source: {source}")
+
+
+def looks_like_tool_line(text: str) -> bool:
+    value = re.sub(r"\s+", " ", text).strip()
+    patterns = (
+        r"^\$[A-Za-z_][\w]*\s*=",
+        r"^&\s+['\"]",
+        r"^(?:Get|Set|Start|Stop|Write|Where|Select|Test|New|Remove|Copy|Move|Invoke)-[A-Za-z]+\b",
+        r"^git\s+(?:-c\s+\S+\s+)?(?:status|diff|log|show|branch|commit|push|pull)\b",
+        r"^(?:npm(?:\.cmd)?|cargo|python|py)\s+(?:run|test|build|-m)\b",
+        r"^Ran\s+(?:rg|&|Get-|npm|cargo|python|py)\b",
+        r"^Running\s+(?:rg|&|Get-|npm|cargo|python|py|\.\\|[A-Za-z]:\\)",
+        r"^Edited files, ran a command\.?$",
+        r"^Edited\s+\d+\s+files?\.?$",
+        r"^[+-]\d+\s+[+-]\d+$",
+        r"^(?:[\w.-]+/)+[\w.-]+\.(?:py|js|ts|tsx|rs|toml|json|css|html|md)$",
+        r"^[A-Za-z]:\\",
+        r"^(?:EXE|SIZE|BUILT|SHA256)=",
+        r"^(?:Ran \d+ tests?|OK|FAILED|FAIL:|ERROR:|warning:|Compiling |Finished |Built application at:|vite v\d)",
+        r"^(?:Script completed|Wall time|Process exited|Command output)$",
+        r"^(?:still\s+)?(?:working|worked|thinking)(?:\s+for)?(?:\s+\d+\s*(?:h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)?)+(?:\s*[.…]*)?$",
+        r"^\d{2,4}$",
+        r"^(?:\d+\s+){1,3}\d+$",
+        r"^[.=-]{6,}$",
+    )
+    return any(re.search(pattern, value, re.I) for pattern in patterns)
 
 
 def filter_lines(lines: list[dict], cfg: dict) -> str:
@@ -166,6 +270,8 @@ def filter_lines(lines: list[dict], cfg: dict) -> str:
     kept = []
     for line in lines:
         text = line["text"].strip()
+        if line.get("source") == "ocr" and looks_like_tool_line(text):
+            continue
         if excluded_re and excluded_re.search(text):
             continue
         if cfg.get("removeItalicLines") and line["italic_score"] > 0.075:
@@ -174,7 +280,7 @@ def filter_lines(lines: list[dict], cfg: dict) -> str:
             text = re.sub(r"\([^)]*\)|\[[^]]*\]|<[^>]*>", " ", text)
         if cfg.get("removeMarkdownItalics"):
             text = strip_markdown_italics(text)
-        text = strip_emoji_and_icons(text)
+        text = speakable_emoji(text)
         text = re.sub(r"\s+", " ", text).strip()
         if text:
             kept.append(text)
@@ -200,47 +306,195 @@ class Speaker:
             self.sd.wait()
 
 
+@dataclass
+class ResponseBuffer:
+    settle_seconds: float = 3.0
+    text: str = ""
+    last_update: float | None = None
+
+    def add(self, fragment: str, now: float):
+        fragment = re.sub(r"\s+", " ", fragment).strip()
+        if not fragment:
+            return
+        self.text = f"{self.text} {fragment}".strip()
+        self.last_update = now
+
+    def release_if_settled(self, now: float) -> str:
+        if not self.text or self.last_update is None or now - self.last_update < self.settle_seconds:
+            return ""
+        ready = self.text
+        self.text = ""
+        self.last_update = None
+        return ready
+
+
+@dataclass
+class NativeBlockTracker:
+    seen: list[str]
+    max_entries: int = 512
+
+    @staticmethod
+    def _normalize(value: str) -> str:
+        return re.sub(r"\s+", " ", value).strip()
+
+    @classmethod
+    def from_lines(cls, lines: list[dict], cfg: dict):
+        return cls([
+            cls._normalize(filter_lines([line], cfg))
+            for line in lines
+            if cls._normalize(filter_lines([line], cfg))
+        ])
+
+    def update(self, lines: list[dict], cfg: dict) -> str:
+        additions = []
+        for line in lines:
+            current = self._normalize(filter_lines([line], cfg))
+            if not current or current in self.seen:
+                continue
+            prefixes = [old for old in self.seen if old and current.startswith(old)]
+            if prefixes:
+                old = max(prefixes, key=len)
+                suffix = current[len(old):].strip(" \n\t-–—")
+                if suffix:
+                    additions.append(suffix)
+            elif any(current in old for old in self.seen):
+                pass
+            else:
+                additions.append(current)
+            self.seen.append(current)
+            self.seen = self.seen[-self.max_entries:]
+        return " ".join(additions).strip()
+
+
+@dataclass
+class OcrLineTracker:
+    """A monotonic OCR playhead: once a line is consumed it cannot return."""
+
+    seen: list[str]
+    max_entries: int = 1024
+
+    @staticmethod
+    def _normalize(value: str) -> str:
+        return re.sub(r"\s+", " ", value).strip()
+
+    @classmethod
+    def from_lines(cls, lines: list[dict], cfg: dict):
+        tracker = cls([])
+        for line in lines:
+            text = tracker._normalize(filter_lines([line], cfg))
+            if text:
+                tracker._remember(text)
+        return tracker
+
+    def _already_consumed(self, current: str) -> bool:
+        if current in self.seen:
+            return True
+        history = " ".join(self.seen)
+        if len(current) >= 12 and current in history:
+            return True
+        for old in self.seen:
+            if len(current) >= 12 and current in old:
+                return True
+            if min(len(current), len(old)) >= 20:
+                ratio = difflib.SequenceMatcher(None, old, current, autojunk=False).ratio()
+                if ratio >= 0.88:
+                    return True
+        return False
+
+    def _remember(self, text: str):
+        if text and text not in self.seen:
+            self.seen.append(text)
+            self.seen = self.seen[-self.max_entries:]
+
+    def update(self, lines: list[dict], cfg: dict) -> str:
+        additions = []
+        for line in lines:
+            current = self._normalize(filter_lines([line], cfg))
+            if not current or self._already_consumed(current):
+                continue
+            prefixes = [old for old in self.seen if old and current.startswith(old)]
+            if prefixes:
+                old = max(prefixes, key=len)
+                suffix = current[len(old):].strip(" \n\t-–—")
+                if suffix:
+                    additions.append(suffix)
+            else:
+                additions.append(current)
+            self._remember(current)
+        return " ".join(additions).strip()
+
+
 def once(cfg: dict) -> str:
     lines = capture_lines(cfg)
     filtered = filter_lines(lines, cfg)
     diagnostic = "\n".join(f"{x['italic_score']:+.3f}  {x['text']}" for x in lines)
-    return f"FILTERED SPEECH\n{filtered or '[nothing passed the filters]'}\n\nOCR LINES (italic score, then text)\n{diagnostic}"
+    source = cfg.get("textSource", "native")
+    unavailable = "[no accessible native text found]" if source == "native" else "[nothing passed the filters]"
+    return f"MODE\n{source}\n\nFILTERED SPEECH\n{filtered or unavailable}\n\nCAPTURED LINES\n{diagnostic or '[none]'}"
 
 
-def added_tail(previous: str, current: str) -> str:
-    """Return only text appended after the prior capture.
-
-    OCR can wobble by a character between scans. Matching the previous suffix
-    inside the current capture prevents that wobble from replaying the page.
-    """
-    previous = re.sub(r"\s+", " ", previous).strip()
-    current = re.sub(r"\s+", " ", current).strip()
-    if not previous or not current or previous == current:
-        return ""
-    matcher = difflib.SequenceMatcher(None, previous, current, autojunk=False)
-    candidates = [
-        block for block in matcher.get_matching_blocks()
-        if block.size >= 20 and block.a + block.size >= len(previous) - 12
-    ]
-    if not candidates:
-        return ""
-    anchor = max(candidates, key=lambda block: (block.a + block.size, block.size))
-    tail = current[anchor.b + anchor.size:].strip(" \n\t-–—")
-    # Tiny tails are almost always a cursor, antialiasing, or OCR correction.
-    return tail if len(tail) >= 12 and len(tail.split()) >= 3 else ""
+_worker_mutex = None
 
 
-def run(cfg: dict):
+def acquire_single_worker():
+    """Prevent separate Nicole windows from creating separate voices."""
+    global _worker_mutex
+    if sys.platform != "win32":
+        return
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel32.CreateMutexW(None, False, "Local\\NicoleScreenReaderWorker")
+    if not handle or kernel32.GetLastError() == 183:
+        if handle:
+            kernel32.CloseHandle(handle)
+        raise RuntimeError("Another Nicole reader is already running")
+    _worker_mutex = handle
+
+
+def watch_parent(parent_pid: int | None):
+    if not parent_pid or sys.platform != "win32":
+        return
+
+    def monitor():
+        kernel32 = ctypes.windll.kernel32
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        while True:
+            handle = kernel32.OpenProcess(0x1000, False, parent_pid)
+            if not handle:
+                os._exit(0)
+            kernel32.CloseHandle(handle)
+            time.sleep(0.5)
+
+    Thread(target=monitor, daemon=True).start()
+
+
+def run(cfg: dict, parent_pid: int | None = None):
+    acquire_single_worker()
+    watch_parent(parent_pid)
     speaker = Speaker(cfg)
-    # Existing text is a baseline, not something to read immediately.
-    previous = filter_lines(capture_lines(cfg), cfg)
+    baseline_lines = capture_lines(cfg)
+    source = cfg.get("textSource", "native")
+    native_tracker = NativeBlockTracker.from_lines(baseline_lines, cfg)
+    ocr_tracker = OcrLineTracker.from_lines(baseline_lines, cfg)
+    playback = ResponseBuffer()
+    if source == "native" and not baseline_lines:
+        print("NICOLE_NATIVE_EMPTY", flush=True)
+    print("NICOLE_READY", flush=True)
     while True:
         time.sleep(max(0.5, int(cfg.get("intervalMs", 1500)) / 1000))
-        text = filter_lines(capture_lines(cfg), cfg)
-        new_text = added_tail(previous, text)
-        previous = text
+        lines = capture_lines(cfg)
+        if source == "native":
+            new_text = native_tracker.update(lines, cfg)
+        else:
+            new_text = ocr_tracker.update(lines, cfg)
+        now = time.monotonic()
         if new_text:
-            speaker.say(new_text)
+            playback.add(new_text, now)
+        ready = playback.release_if_settled(now)
+        if ready:
+            speaker.say(ready)
 
 
 def main():
@@ -249,6 +503,7 @@ def main():
     parser.add_argument("--preview", type=int)
     parser.add_argument("--once")
     parser.add_argument("--run")
+    parser.add_argument("--parent-pid", type=int)
     args = parser.parse_args()
     if args.probe:
         print(json.dumps(probe()))
@@ -257,7 +512,7 @@ def main():
     elif args.once:
         print(once(json.loads(args.once)))
     elif args.run:
-        run(json.loads(args.run))
+        run(json.loads(args.run), args.parent_pid)
     else:
         parser.error("choose --probe, --once JSON, or --run JSON")
 
