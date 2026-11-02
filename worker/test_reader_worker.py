@@ -9,6 +9,7 @@ from reader_worker import (
     filter_lines,
     looks_like_tool_line,
     speakable_emoji,
+    split_on_gaps,
 )
 
 
@@ -82,6 +83,52 @@ class OcrLineTrackerTests(unittest.TestCase):
             "",
         )
 
+    def test_scrolled_back_lines_with_ocr_noise_do_not_return(self):
+        tracker = OcrLineTracker.from_lines(
+            self.lines("I'll grab a screenshot of your screen.", "test.", "Glad the names work."), self.cfg
+        )
+
+        self.assertEqual(
+            tracker.update(self.lines("Ill grab a screenshot of your screen", "Test", "“Glad the names work"), self.cfg),
+            "",
+        )
+
+    def test_history_revealed_by_scrolling_up_is_not_spoken(self):
+        tracker = OcrLineTracker.from_lines(self.lines("Latest reply line one", "Latest reply line two"), self.cfg)
+
+        self.assertEqual(
+            tracker.update(self.lines("An older message from yesterday", "Latest reply line one"), self.cfg), ""
+        )
+        # Scrolling back down again must not read the history either.
+        self.assertEqual(
+            tracker.update(self.lines("Latest reply line one", "Latest reply line two", "A genuinely new line"), self.cfg),
+            "A genuinely new line",
+        )
+
+    def test_short_misread_lines_do_not_return(self):
+        tracker = OcrLineTracker.from_lines(self.lines("What should change:"), self.cfg)
+
+        self.assertEqual(tracker.update(self.lines("What shou1d change"), self.cfg), "")
+
+
+class GapSplitTests(unittest.TestCase):
+    @staticmethod
+    def data(*words):
+        return {
+            "text": [w for w, _l, _r in words],
+            "left": [l for _w, l, _r in words],
+            "width": [r - l for _w, l, r in words],
+            "height": [14] * len(words),
+        }
+
+    def test_side_panel_text_is_split_from_the_chat_line(self):
+        data = self.data(("install.", 81, 140), ("bundle-dependencies", 700, 880))
+        self.assertEqual(split_on_gaps(data, [[0, 1]]), [[0], [1]])
+
+    def test_ordinary_word_spacing_stays_on_one_line(self):
+        data = self.data(("Hello", 47, 90), ("there", 96, 140), ("Steve", 146, 190))
+        self.assertEqual(split_on_gaps(data, [[0, 1, 2]]), [[0, 1, 2]])
+
 
 class ToolLineTests(unittest.TestCase):
     def test_rejects_the_observed_ocr_command_fragment(self):
@@ -121,6 +168,38 @@ class ToolLineTests(unittest.TestCase):
 
     def test_preserves_file_words_inside_prose(self):
         self.assertFalse(looks_like_tool_line("I edited 2 files for the release."))
+
+    def test_rejects_claude_desktop_rows(self):
+        for text in (
+            "Ran a command, read screen-small.png »",
+            "Edited 2 files, ran a command +51 -8 - View changes »",
+            "Now working in this computer - nicole-screen-reader Save as environment",
+            "Plan from before your last message",
+            "© See what OCR captures on screen",
+            "<2) Test. rebuild installer, put on Desktop",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(looks_like_tool_line(text))
+
+    def test_preserves_prose_about_plans_and_work(self):
+        self.assertFalse(looks_like_tool_line("Now we plan the raid on Orgrimmar."))
+
+
+class TokenCountTests(unittest.TestCase):
+    def speak(self, text):
+        return filter_lines([{"text": text, "italic_score": 0.0, "source": "ocr"}], {})
+
+    def test_drops_lines_that_are_only_token_counts(self):
+        for text in ("12.4k tokens", "1,234 tokens", "45678 tokens", "Tokens: 2.1k", "(3.5K tokens)"):
+            with self.subTest(text=text):
+                self.assertEqual(self.speak(text), "")
+
+    def test_strips_token_count_beside_dialogue(self):
+        self.assertEqual(self.speak("Hello Steve, this is Nicole. · 12.4k tokens"), "Hello Steve, this is Nicole.")
+
+    def test_keeps_small_in_game_token_rewards(self):
+        self.assertEqual(self.speak("You receive 5 tokens from the quartermaster."),
+                         "You receive 5 tokens from the quartermaster.")
 
 
 class NativeBlockTrackerTests(unittest.TestCase):

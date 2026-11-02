@@ -62,6 +62,7 @@ document.querySelector("#app").innerHTML = `
       <label><input id="keepQuotedOnly" type="checkbox"> Dialogue mode: speak quoted text only (most reliable for this layout)</label>
       <label><input id="removeBrackets" type="checkbox"> Drop bracketed stage directions</label>
     </div>
+    <p class="hint">Sides are judged by where each line <strong>starts</strong>. For chats where your own messages are indented bubbles, choose <strong>Left side only</strong> and set the split just right of where replies begin (about 10%), so your messages are never read.</p>
   </section>
   <section class="card">
     <h2>3. Who is speaking?</h2>

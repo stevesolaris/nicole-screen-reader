@@ -48,7 +48,8 @@ Nicole uses its bundled Tesseract unless you enter a different one. To use your 
 ## Choosing and filtering speech
 
 - **Speaker area** can use the whole capture region or only its left/right portion.
-- **Side split (%)** controls where the left and right portions divide.
+- **Side split (%)** controls where the left and right portions divide. Each line is judged by where it starts, so in chat apps where your own messages are indented bubbles, choose **Left side only** with a split of about 10% to read replies but never your messages.
+- Text that appears above lines already read (for example when scrolling back through history) is never spoken; only new lines below are read.
 - **Exclude talker / label** removes lines matching a particular speaker label.
 - **Remove italic spans** strips Markdown italic markers.
 - **Drop entirely italic/action text** removes visually slanted narrative lines.

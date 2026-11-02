@@ -192,10 +192,33 @@ def capture_native_lines(cfg: dict) -> list[dict]:
         return []
 
 
+EDGE_MARGIN = 2
+
+
+def split_on_gaps(data: dict, groups) -> list[list[int]]:
+    """Break Tesseract lines where a wide gap separates side-by-side columns.
+
+    Tesseract's uniform-block mode joins a chat line with whatever panel text
+    shares its row; splitting keeps the panel from changing the chat line.
+    """
+    segments = []
+    for indices in groups:
+        ordered = sorted(indices, key=lambda i: data["left"][i])
+        heights = sorted(data["height"][i] for i in ordered)
+        max_gap = max(24, 2.5 * heights[len(heights) // 2])
+        current = [ordered[0]]
+        for prev, i in zip(ordered, ordered[1:]):
+            if data["left"][i] - (data["left"][prev] + data["width"][prev]) > max_gap:
+                segments.append(current)
+                current = []
+            current.append(i)
+        segments.append(current)
+    return segments
+
+
 def capture_ocr_lines(cfg: dict):
     import mss
-    import pytesseract
-    from PIL import Image, ImageOps
+    from PIL import Image
 
     with mss.MSS() as grabber:
         monitors = grabber.monitors[1:]
@@ -208,6 +231,12 @@ def capture_ocr_lines(cfg: dict):
         }
         shot = grabber.grab(area)
         image = Image.frombytes("RGB", shot.size, shot.rgb)
+    return ocr_image_lines(image, cfg)
+
+
+def ocr_image_lines(image, cfg: dict):
+    import pytesseract
+    from PIL import ImageOps
 
     configured = (cfg.get("tesseractPath") or "").strip()
     candidates = [
@@ -235,13 +264,17 @@ def capture_ocr_lines(cfg: dict):
     lines = []
     split = image.width * int(cfg.get("splitPercent", 50)) / 100
     mode = cfg.get("speakerMode", "all")
-    for indices in grouped.values():
+    for indices in split_on_gaps(data, grouped.values()):
         left = min(data["left"][i] for i in indices)
         top = min(data["top"][i] for i in indices)
         right = max(data["left"][i] + data["width"][i] for i in indices)
         bottom = max(data["top"][i] + data["height"][i] for i in indices)
-        center = (left + right) / 2
-        if (mode == "left" and center >= split) or (mode == "right" and center < split):
+        # Half-visible rows at the frame edges read differently on every scroll.
+        if top <= EDGE_MARGIN or bottom >= image.height - EDGE_MARGIN:
+            continue
+        # A speaker is identified by where their lines start: chat replies sit
+        # on the left margin, while the user's bubbles are indented.
+        if (mode == "left" and left >= split) or (mode == "right" and left < split):
             continue
         text = " ".join(data["text"][i].strip() for i in indices)
         crop = gray.crop((max(0, left - 2), max(0, top - 2), min(gray.width, right + 2), min(gray.height, bottom + 2)))
@@ -280,8 +313,27 @@ def looks_like_tool_line(text: str) -> bool:
         r"^\d{2,4}$",
         r"^(?:\d+\s+){1,3}\d+$",
         r"^[.=-]{6,}$",
+        # Claude desktop: collapsible step rows, change cards and the task list.
+        r"\s[»›+]\s*$",
+        r"\bView changes\b",
+        r"^Now working in\b",
+        r"^Plan from before your last message$",
+        r"^(?:©|<\d\)?|[○●◯✓✔☐☑])\s",
     )
     return any(re.search(pattern, value, re.I) for pattern in patterns)
+
+
+# App status counters such as "12.4k tokens" or "· 1,234 tokens". Small plain
+# counts ("5 tokens") are left alone so in-game rewards are still read.
+TOKEN_COUNT_RE = re.compile(
+    r"[·•|,(\[-]?\s*\b(?:\d[\d,.]*\s?[kKmM]|\d{1,3}(?:,\d{3})+|\d{4,})\s*tokens?\b[)\]]?"
+    r"|\btokens?\s*[:=]\s*\d[\d,.]*\s?[kKmM]?\b",
+    re.I,
+)
+
+
+def strip_status_counts(text: str) -> str:
+    return TOKEN_COUNT_RE.sub(" ", text)
 
 
 def filter_lines(lines: list[dict], cfg: dict) -> str:
@@ -290,8 +342,10 @@ def filter_lines(lines: list[dict], cfg: dict) -> str:
     kept = []
     for line in lines:
         text = line["text"].strip()
-        if line.get("source") == "ocr" and looks_like_tool_line(text):
-            continue
+        if line.get("source") == "ocr":
+            text = strip_status_counts(text).strip()
+            if not text or looks_like_tool_line(text):
+                continue
         if excluded_re and excluded_re.search(text):
             continue
         if cfg.get("removeItalicLines") and line["italic_score"] > 0.075:
@@ -427,18 +481,26 @@ class OcrLineTracker:
                 tracker._remember(text)
         return tracker
 
+    @staticmethod
+    def _key(value: str) -> str:
+        """Compare letters and digits only: OCR flips punctuation and case between scans."""
+        return " ".join(re.findall(r"[^\W_]+", value.casefold()))
+
     def _already_consumed(self, current: str) -> bool:
-        if current in self.seen:
+        key = self._key(current)
+        if not key:
             return True
-        history = " ".join(self.seen)
-        if len(current) >= 12 and current in history:
+        keys = [self._key(old) for old in self.seen]
+        if key in keys:
             return True
-        for old in self.seen:
-            if len(current) >= 12 and current in old:
+        if len(key) >= 8 and key in " ".join(keys):
+            return True
+        for old in keys:
+            if len(key) >= 8 and key in old:
                 return True
-            if min(len(current), len(old)) >= 20:
-                ratio = difflib.SequenceMatcher(None, old, current, autojunk=False).ratio()
-                if ratio >= 0.88:
+            if min(len(key), len(old)) >= 10:
+                matcher = difflib.SequenceMatcher(None, old, key, autojunk=False)
+                if matcher.quick_ratio() >= 0.85 and matcher.ratio() >= 0.85:
                     return True
         return False
 
@@ -448,10 +510,17 @@ class OcrLineTracker:
             self.seen = self.seen[-self.max_entries:]
 
     def update(self, lines: list[dict], cfg: dict) -> str:
+        texts = [self._normalize(filter_lines([line], cfg)) for line in lines]
+        consumed = [not text or self._already_consumed(text) for text in texts]
+        # New dialogue only arrives below what was already read. Unknown lines
+        # above the last consumed line were revealed by scrolling back, so they
+        # are remembered silently instead of spoken.
+        anchor = max((i for i, (text, done) in enumerate(zip(texts, consumed)) if text and done), default=-1)
+        for text in texts[:anchor]:
+            self._remember(text)
         additions = []
-        for line in lines:
-            current = self._normalize(filter_lines([line], cfg))
-            if not current or self._already_consumed(current):
+        for current, done in zip(texts[anchor + 1:], consumed[anchor + 1:]):
+            if done:
                 continue
             prefixes = [old for old in self.seen if old and current.startswith(old)]
             if prefixes:
