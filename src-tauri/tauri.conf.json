@@ -5,5 +5,16 @@
   "identifier": "uk.solarisoft.nicole-screen-reader",
   "build": { "beforeDevCommand": "npm run dev", "devUrl": "http://localhost:1420", "beforeBuildCommand": "npm run build", "frontendDist": "../dist" },
   "app": { "windows": [{ "title": "Nicole Screen Reader", "width": 1040, "height": 850, "minWidth": 760, "minHeight": 620 }], "security": { "csp": null } },
-  "bundle": { "active": true, "targets": "all", "icon": ["icons/icon.ico", "icons/icon.png"] }
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "resources": {
+      "resources/worker/": "worker/",
+      "resources/tesseract/": "tesseract/",
+      "resources/kokoro/": "kokoro/",
+      "resources/licenses/": "licenses/"
+    },
+    "windows": { "nsis": { "installMode": "currentUser", "compression": "lzma" } }
+  }
 }

@@ -23,3 +23,7 @@ vendor/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Bundled dependencies gathered by tools/bundle_dependencies.py
+src-tauri/resources/
+build/

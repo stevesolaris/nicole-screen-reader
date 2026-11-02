@@ -34,30 +34,35 @@ struct ReaderSettings {
     text_source: String,
 }
 
-fn worker_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../worker/reader_worker.py");
-    if dev.exists() {
-        return Ok(dev);
+/// Development builds run the checkout's script with its venv so edits apply at
+/// once. Release builds only use the frozen worker shipped in the resources, so
+/// they never depend on Python, Tesseract or Kokoro being installed on the PC.
+fn worker_command(app: &tauri::AppHandle) -> Result<Command, String> {
+    if cfg!(debug_assertions) {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let venv = root.join(".venv/Scripts/python.exe");
+        let python = if venv.exists() { venv } else { PathBuf::from("python") };
+        let mut command = Command::new(python);
+        command.arg(root.join("worker/reader_worker.py"));
+        return Ok(command);
     }
-    app.path()
+    let exe = app
+        .path()
         .resource_dir()
-        .map(|p| p.join("worker/reader_worker.py"))
-        .map_err(|e| e.to_string())
-}
-
-fn python_path() -> PathBuf {
-    let local = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.venv/Scripts/python.exe");
-    if local.exists() {
-        local
-    } else {
-        PathBuf::from("python")
+        .map_err(|e| e.to_string())?
+        .join("worker/reader_worker.exe");
+    if !exe.exists() {
+        return Err(format!(
+            "Nicole's reader engine is missing ({}). Please reinstall Nicole Screen Reader.",
+            exe.display()
+        ));
     }
+    Ok(Command::new(exe))
 }
 
 fn run_worker(app: &tauri::AppHandle, args: &[&str]) -> Result<String, String> {
-    let path = worker_path(app)?;
-    let mut command = Command::new(python_path());
-    command.arg(path).args(args).env("PYTHONUTF8", "1");
+    let mut command = worker_command(app)?;
+    command.args(args).env("PYTHONUTF8", "1");
     #[cfg(windows)]
     command.creation_flags(0x08000000);
     let output = command
@@ -103,11 +108,9 @@ fn start_reader(
     if guard.is_some() {
         return Err("Reader is already running".into());
     }
-    let path = worker_path(&app)?;
     let json = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
-    let mut command = Command::new(python_path());
+    let mut command = worker_command(&app)?;
     command
-        .arg(path)
         .arg("--run")
         .arg(json)
         .arg("--parent-pid")

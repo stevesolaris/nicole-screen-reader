@@ -1,7 +1,8 @@
 """Local capture/OCR/filter/Kokoro worker for Nicole Screen Reader.
 
-No network service is used by this worker. Tesseract and the Kokoro model must
-be installed on the PC. The Tauri shell supplies settings as a JSON argument.
+No network service is used by this worker. The packaged app ships Tesseract and
+the Kokoro model beside the frozen worker; a development checkout falls back to
+the PC's own installs. The Tauri shell supplies settings as a JSON argument.
 """
 from __future__ import annotations
 
@@ -17,7 +18,25 @@ import sys
 import time
 import unicodedata
 from dataclasses import dataclass
+from pathlib import Path
 from threading import Thread
+
+KOKORO_REPO = "hexgrad/Kokoro-82M"
+
+
+def bundled_resources() -> Path | None:
+    """Resource folder of the installed app: <resources>/worker/reader_worker.exe."""
+    if not getattr(sys, "frozen", False):
+        return None
+    return Path(sys.executable).resolve().parent.parent
+
+
+def bundled_path(*parts: str) -> Path | None:
+    base = bundled_resources()
+    if base is None:
+        return None
+    path = base.joinpath(*parts)
+    return path if path.exists() else None
 
 
 def probe() -> dict:
@@ -193,6 +212,7 @@ def capture_ocr_lines(cfg: dict):
     configured = (cfg.get("tesseractPath") or "").strip()
     candidates = [
         configured,
+        str(bundled_path("tesseract", "tesseract.exe") or ""),
         r"C:\Program Files\Tesseract-OCR\tesseract.exe",
         r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
         os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Tesseract-OCR", "tesseract.exe"),
@@ -293,11 +313,32 @@ def filter_lines(lines: list[dict], cfg: dict) -> str:
 class Speaker:
     def __init__(self, cfg: dict):
         import sounddevice as sd
-        from kokoro import KPipeline
 
+        import espeak_cli
+
+        espeak_cli.install_if_needed()
         self.sd = sd
-        self.pipeline = KPipeline(lang_code=cfg.get("language", "a"))
         self.voice = cfg.get("voice", "af_nicole")
+        model_dir = bundled_path("kokoro")
+        if model_dir:
+            # Use the shipped model and voices; never reach for the network.
+            os.environ["HF_HUB_OFFLINE"] = "1"
+            from kokoro import KModel, KPipeline
+
+            model = KModel(
+                repo_id=KOKORO_REPO,
+                config=str(model_dir / "config.json"),
+                model=str(model_dir / "kokoro-v1_0.pth"),
+            ).eval()
+            self.pipeline = KPipeline(lang_code=cfg.get("language", "a"), repo_id=KOKORO_REPO, model=model)
+            voice_file = model_dir / "voices" / f"{self.voice}.pt"
+            if not voice_file.is_file():
+                raise RuntimeError(f"Kokoro voice '{self.voice}' is not included with Nicole")
+            self.voice = str(voice_file)
+        else:
+            from kokoro import KPipeline
+
+            self.pipeline = KPipeline(lang_code=cfg.get("language", "a"))
         self.device = int(cfg["audioDevice"]) if str(cfg.get("audioDevice", "")).strip() else None
 
     def say(self, text: str):
@@ -504,8 +545,11 @@ def main():
     parser.add_argument("--once")
     parser.add_argument("--run")
     parser.add_argument("--parent-pid", type=int)
+    parser.add_argument("--say", nargs=2, metavar=("JSON", "TEXT"), help="speak TEXT once (diagnostic)")
     args = parser.parse_args()
-    if args.probe:
+    if args.say:
+        Speaker(json.loads(args.say[0])).say(args.say[1])
+    elif args.probe:
         print(json.dumps(probe()))
     elif args.preview is not None:
         print(json.dumps(preview(args.preview)))
